@@ -39,6 +39,7 @@ files = ["src", "tests", "migrations"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]  # shared test helpers (ledger_sql)
 addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib"]
 xfail_strict = true
 filterwarnings = ["error"]
@@ -46,6 +47,7 @@ filterwarnings = ["error"]
 [dependency-groups]
 dev = [
     "httpx2>=2.16.2",
+    "hypothesis>=6.170.23",
     "mypy>=2.4.1",
     "pytest>=9.2.0",
     "ruff>=0.17.6",

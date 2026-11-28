@@ -10,6 +10,7 @@ dist/
 .mypy_cache/
 .pytest_cache/
 .ruff_cache/
+.hypothesis/
 
 # Local environment and secrets: never commit
 .env

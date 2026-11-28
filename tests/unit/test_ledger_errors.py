@@ -1,0 +1,47 @@
+import pytest
+from sqlalchemy.exc import DBAPIError
+
+from veriledger.ledger import errors
+
+
+class _Diag:
+    def __init__(self, constraint_name: str | None) -> None:
+        self.constraint_name = constraint_name
+
+
+class _DriverError(Exception):
+    def __init__(self, constraint_name: str | None) -> None:
+        super().__init__("SECRET driver text")
+        self.diag = _Diag(constraint_name)
+
+
+def _db_error(constraint_name: str | None) -> DBAPIError:
+    return DBAPIError("SELECT 1", None, _DriverError(constraint_name))
+
+
+@pytest.mark.parametrize(
+    ("constraint", "code"),
+    [
+        ("ledger_entry_balanced", "UNBALANCED_ENTRY"),
+        ("ledger_entry_min_lines", "ENTRY_TOO_SHORT"),
+        ("ledger_entry_sealed", "ENTRY_SEALED"),
+        ("account_balance_sign", "INSUFFICIENT_FUNDS"),
+        ("ledger_reversal_mirror", "INVALID_REVERSAL"),
+        ("ledger_reversal_of_reversal", "INVALID_REVERSAL"),
+        ("ledger_reversal_same_transaction", "INVALID_REVERSAL"),
+        ("uq_journal_entry_reverses_entry_id", "ALREADY_REVERSED"),
+        ("fk_journal_line_account_id_account", "ACCOUNT_CURRENCY_MISMATCH"),
+        ("uq_account_code", "DUPLICATE_ACCOUNT_CODE"),
+        ("ledger_isolation_level", "UNSUPPORTED_ISOLATION_LEVEL"),
+    ],
+)
+def test_constraint_names_map_to_stable_codes(constraint: str, code: str) -> None:
+    mapped = errors.from_db_error(_db_error(constraint))
+    assert mapped is not None
+    assert mapped.code == code
+    assert "SECRET" not in str(mapped)
+
+
+@pytest.mark.parametrize("constraint", ["something_else", None])
+def test_unknown_database_errors_are_not_swallowed(constraint: str | None) -> None:
+    assert errors.from_db_error(_db_error(constraint)) is None
