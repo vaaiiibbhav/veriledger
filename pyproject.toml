@@ -1,0 +1,52 @@
+[project]
+name = "veriledger"
+version = "0.0.0"
+description = "Financial risk, reconciliation and audit platform. Synthetic data only."
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "alembic>=1.20.1",
+    "fastapi>=0.165.0",
+    "psycopg[binary]>=3.3.9",
+    "sqlalchemy>=2.1.9",
+    "uvicorn>=0.54.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv]
+# Same python-build-standalone interpreter on every machine and in CI; never a
+# system or Anaconda install that can change underneath the venv.
+python-preference = "only-managed"
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+# DTZ: every datetime must be timezone-aware. S: bandit security checks.
+select = ["E", "W", "F", "I", "B", "UP", "S", "SIM", "RUF", "DTZ", "T20", "PT", "N"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"] # assert is how pytest works
+
+[tool.mypy]
+strict = true
+warn_unreachable = true
+files = ["src", "tests", "migrations"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib"]
+xfail_strict = true
+filterwarnings = ["error"]
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.16.2",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]

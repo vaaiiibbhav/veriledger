@@ -1,0 +1,39 @@
+# Local stack for development and CI (the same file runs in both).
+# Ports bind to 127.0.0.1 only: never expose these on a shared network.
+name: veriledger
+
+services:
+  postgres:
+    image: postgres:17.12-trixie
+    environment:
+      POSTGRES_USER: veriledger_admin # superuser: migrations and init only
+      POSTGRES_DB: veriledger
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      VERILEDGER_APP_DB_PASSWORD: ${VERILEDGER_APP_DB_PASSWORD:?set VERILEDGER_APP_DB_PASSWORD in .env}
+      # Builtin C.UTF-8 collation: index order cannot shift when the image's glibc changes.
+      POSTGRES_INITDB_ARGS: --locale-provider=builtin --builtin-locale=C.UTF-8
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # -h 127.0.0.1 (TCP) on purpose: the temporary server that runs init scripts
+      # listens on the Unix socket only, so this stays unhealthy until init is done.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "veriledger_admin", "-d", "veriledger"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:8.10.3-trixie
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pgdata:
