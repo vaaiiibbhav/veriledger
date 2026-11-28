@@ -1,0 +1,3 @@
+# Normalise to LF everywhere. Required on this machine (core.autocrlf=true):
+# CRLF breaks shell scripts executed inside Linux containers.
+* text=auto eol=lf
