@@ -59,5 +59,5 @@ Option B gives up breadth (retrieval, dashboard, MCP) for a core whose claims su
 
 ## Action Items
 1. [x] Record the amendments (this ADR).
-2. [ ] Write the M2 ADR on outbox vs Postgres queue before any event code.
-3. [ ] Write the M1 ADR on authentication before building the API surface.
+2. [x] Write the M2 ADR on outbox vs Postgres queue before any event code ([ADR-0004](0004-event-delivery.md)).
+3. [x] Write the ADR on authentication before building the API surface ([ADR-0005](0005-authentication-and-audit.md); M1 had no API).
