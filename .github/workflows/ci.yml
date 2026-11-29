@@ -23,6 +23,7 @@ jobs:
       VERILEDGER_APP_DB_PASSWORD: ci-app-pw
       VERILEDGER_MIGRATIONS_DATABASE_URL: postgresql+psycopg://veriledger_admin:ci-admin-pw@127.0.0.1:5432/veriledger
       VERILEDGER_DATABASE_URL: postgresql+psycopg://veriledger_app:ci-app-pw@127.0.0.1:5432/veriledger
+      VERILEDGER_REDIS_URL: redis://127.0.0.1:6379/0
       # The full property-test budget; local runs default to a quick one.
       VERILEDGER_PROPERTY_PROFILE: ci
     steps:

@@ -3,16 +3,20 @@
 from argparse import Namespace
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import URL, Connection, Engine, make_url
+from redis import Redis
+from sqlalchemy import URL, Connection, Engine, make_url, text
 
 from veriledger.config import require_env
 from veriledger.db import make_engine
+from veriledger.events import streams
 
 TEST_DATABASE = "veriledger_test"
+TEST_REDIS_DATABASE = 15
 ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"
 
 
@@ -66,6 +70,38 @@ def admin_engine(migrated_db: None, admin_test_url: URL) -> Iterator[Engine]:
     engine = make_engine(admin_test_url)
     yield engine
     engine.dispose()
+
+
+@pytest.fixture(scope="session")
+def redis_test_url() -> str:
+    """The configured Redis, pointed at the test database."""
+    parts = urlsplit(require_env("VERILEDGER_REDIS_URL"))
+    return urlunsplit(parts._replace(path=f"/{TEST_REDIS_DATABASE}", query=""))
+
+
+@pytest.fixture
+def redis_client(redis_test_url: str) -> Iterator[Redis]:
+    client = streams.connect(redis_test_url)
+    # The tests flush what they use: refuse any other database.
+    if client.connection_pool.connection_kwargs.get("db") != TEST_REDIS_DATABASE:
+        raise RuntimeError("refusing to flush a Redis database other than the test one")
+    client.flushdb()
+    yield client
+    client.flushdb()
+    client.close()
+
+
+@pytest.fixture
+def delivery(app_engine: Engine, redis_client: Redis) -> Redis:
+    """An empty Redis and no open events, so a test sees only the events it creates."""
+    with app_engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE outbox_events SET processed_at = now() "
+                "WHERE processed_at IS NULL AND dead_lettered_at IS NULL"
+            )
+        )
+    return redis_client
 
 
 @pytest.fixture
