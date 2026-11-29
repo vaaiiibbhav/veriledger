@@ -1,7 +1,7 @@
 """Runtime configuration. Read from environment variables only; never from files in the repo."""
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sqlalchemy import URL, make_url
 from sqlalchemy.exc import ArgumentError
@@ -30,7 +30,11 @@ def require_database_url(name: str) -> URL:
 class Settings:
     # A SQLAlchemy URL masks its password in repr() and str().
     database_url: URL
+    redis_url: str = field(repr=False)  # a plain string, which may carry a password
 
 
 def load_settings() -> Settings:
-    return Settings(database_url=require_database_url("VERILEDGER_DATABASE_URL"))
+    return Settings(
+        database_url=require_database_url("VERILEDGER_DATABASE_URL"),
+        redis_url=require_env("VERILEDGER_REDIS_URL"),
+    )

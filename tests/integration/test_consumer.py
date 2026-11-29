@@ -288,6 +288,20 @@ def test_a_dead_letter_changes_nothing_unless_its_consumer_says_so(
     assert state_of(app_engine, queued.payment_id) == ("ACCEPTED", None)
 
 
+def test_a_dead_letter_never_changes_a_payment_that_has_posted(
+    app_engine: Engine, delivery: Redis, queued: Submitted
+) -> None:
+    """The payment posted by another route while its event stayed open."""
+    with service.domain_errors(), app_engine.begin() as conn:
+        posting.post_payment(conn, queued.payment_id)
+    failing = replace(POSTING, handle=broken)
+    for _ in range(consumer.MAX_ATTEMPTS):
+        work(app_engine, delivery, failing)
+    assert_posted_once(app_engine, queued)
+    assert event_of(app_engine, queued.payment_id).dead_lettered_at is not None
+    assert (len(dead_letters(delivery)), pending(delivery)) == (1, 0)
+
+
 def leak_a_row_in_an_error(conn: Connection, _: UUID) -> None:
     insert_payment(conn, amount_minor=0, description="MARKER-IN-A-FAILING-ROW")
 

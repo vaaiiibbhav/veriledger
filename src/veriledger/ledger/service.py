@@ -257,10 +257,13 @@ def open_account(
     account_type: AccountType,
     currency: str,
     allow_negative: bool = False,
+    actor: str | None = None,
 ) -> UUID:
     require_identifiers(code=code)
     Money(0, currency)  # validates the currency code
     with domain_errors(), engine.begin() as conn:
+        if actor is not None:
+            set_actor(conn, actor)
         account_id: UUID = conn.execute(
             insert(Account)
             .values(
