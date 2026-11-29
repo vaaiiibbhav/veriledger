@@ -46,6 +46,7 @@ def stack(delivery: Redis, app_test_url: URL, redis_test_url: str, tmp_path: Pat
         ],
         "relay": ["-m", "veriledger.events", "relay"],
         "posting": ["-m", "veriledger.events", "posting"],
+        "risk": ["-m", "veriledger.risk"],
     }
     processes = []
     try:
@@ -100,6 +101,43 @@ def test_a_payment_goes_from_the_api_to_the_ledger(
             client.get(f"/v1/accounts/{a}/balance").json()["balance_minor"] for a in (wallet, sink)
         ]
     assert balances == [60, 40]
+
+
+def test_a_repeated_payout_is_posted_and_then_shows_up_as_a_signal(
+    stack: int, app_engine: Engine, admin_engine: Engine
+) -> None:
+    url = f"http://127.0.0.1:{stack}"
+    with app_engine.begin() as conn:
+        wallet, _ = funded_wallet(conn, 100)
+        sink = open_account(conn)
+    key = bearer(admin_engine)
+    assert wait_for(lambda: healthy(url), seconds=30)
+
+    with httpx2.Client(base_url=url, headers=key, timeout=10) as client:
+        payments = []
+        for _ in range(2):
+            accepted = client.post(
+                "/v1/transactions",
+                json=payload((wallet, sink), kind="PAYOUT", counterparty_ref="cp-1"),
+                headers={"Idempotency-Key": str(uuid4())},
+            )
+            assert accepted.status_code == 202, accepted.text
+            payments.append(accepted.json()["id"])
+
+        def signals() -> list[dict[str, str]]:
+            return [
+                signal
+                for payment in payments
+                for signal in client.get("/v1/risk/signals", params={"payment_id": payment}).json()[
+                    "signals"
+                ]
+            ]
+
+        assert wait_for(lambda: bool(signals()), seconds=30)
+        [signal] = signals()
+        states = [client.get(f"/v1/transactions/{p}").json()["state"] for p in payments]
+    assert signal["rule_code"] == "DUPLICATE_PAYOUT"
+    assert states == ["AWAITING_SETTLEMENT"] * 2
 
 
 def test_a_chunked_body_over_the_limit_is_refused_by_the_real_server(stack: int) -> None:

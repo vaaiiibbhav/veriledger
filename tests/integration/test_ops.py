@@ -1,8 +1,10 @@
 """The operator CLI: keys through the admin role, accounts through the app role."""
 
 import hashlib
+import json
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -104,6 +106,110 @@ def test_an_account_is_created_with_the_app_role_and_logged(
     assert tuple(logged) == ("veriledger_app", "ops-cli")
     assert ops.main(command) == 1
     assert "DUPLICATE_ACCOUNT_CODE" in capsys.readouterr().err
+
+
+VELOCITY = "SELECT params FROM risk_rule_config WHERE rule_code = 'VELOCITY_SPIKE'"
+
+
+def velocity_params(app_engine: Engine) -> dict[str, float]:
+    with app_engine.connect() as conn:
+        params: dict[str, float] = conn.execute(text(VELOCITY)).scalar_one()
+    return params
+
+
+@pytest.fixture
+def starting_thresholds(app_engine: Engine, admin_engine: Engine) -> Iterator[dict[str, float]]:
+    """The thresholds are shared by every test, so a test that changes them puts them back."""
+    before = velocity_params(app_engine)
+    yield before
+    with admin_engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE risk_rule_config SET params = CAST(:params AS jsonb) "
+                "WHERE rule_code = 'VELOCITY_SPIKE'"
+            ),
+            {"params": json.dumps(before)},
+        )
+
+
+def set_velocity(*assignments: str) -> int:
+    command = ["set-threshold", "--rule", "VELOCITY_SPIKE"]
+    for assignment in assignments:
+        command += ["--set", assignment]
+    return ops.main(command)
+
+
+def test_the_cli_changes_some_thresholds_and_keeps_the_rest(
+    cli: None,
+    app_engine: Engine,
+    starting_thresholds: dict[str, float],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert set_velocity("min_count=8", "multiplier=2.5") == 0
+    expected = starting_thresholds | {"min_count": 8, "multiplier": 2.5}
+    assert velocity_params(app_engine) == expected
+    assert json.loads(capsys.readouterr().out) == expected
+    with app_engine.connect() as conn:
+        logged = conn.execute(
+            text(
+                "SELECT db_role, actor, before, after FROM audit_log "
+                "WHERE table_name = 'risk_rule_config' ORDER BY id DESC LIMIT 1"
+            )
+        ).one()
+    assert (logged.db_role, logged.actor) == ("veriledger_admin", "ops-cli")
+    assert (logged.before["params"], logged.after["params"]) == (starting_thresholds, expected)
+
+
+@pytest.mark.parametrize(
+    "assignments",
+    [
+        ["min_count=0"],
+        ["min_count=4.5"],
+        ["min_count=true"],
+        ["multiplier=NaN"],
+        ["history_seconds=60"],  # shorter than the window
+        ["made_up=1"],
+        ["min_count=6", "multiplier=-1"],  # one good change does not slip through
+    ],
+)
+def test_the_cli_refuses_a_bad_threshold_and_writes_nothing(
+    cli: None,
+    app_engine: Engine,
+    starting_thresholds: dict[str, float],
+    capsys: pytest.CaptureFixture[str],
+    assignments: list[str],
+) -> None:
+    assert set_velocity(*assignments) == 1
+    assert "VELOCITY_SPIKE" in capsys.readouterr().err
+    assert velocity_params(app_engine) == starting_thresholds
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["set-threshold", "--rule", "VELOCITY_SPIKE", "--set", "min_count"],
+        ["set-threshold", "--rule", "VELOCITY_SPIKE", "--set", "min_count=lots"],
+        ["set-threshold", "--rule", "MADE_UP", "--set", "min_count=6"],
+        ["set-threshold", "--rule", "VELOCITY_SPIKE"],
+    ],
+)
+def test_the_cli_refuses_a_malformed_command(cli: None, command: list[str]) -> None:
+    with pytest.raises(SystemExit) as caught:
+        ops.main(command)
+    assert caught.value.code == 2
+
+
+def test_changing_a_threshold_needs_the_admin_login(
+    cli: None,
+    app_engine: Engine,
+    starting_thresholds: dict[str, float],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv("VERILEDGER_MIGRATIONS_DATABASE_URL")
+    assert set_velocity("min_count=8") == 1
+    assert "VERILEDGER_MIGRATIONS_DATABASE_URL" in capsys.readouterr().err
+    assert velocity_params(app_engine) == starting_thresholds
 
 
 def test_in_the_package_only_the_operator_cli_names_the_admin_login() -> None:

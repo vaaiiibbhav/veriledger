@@ -19,6 +19,7 @@ from veriledger.intake.service import PaymentRequest, submit_payment
 from veriledger.ledger import errors, service
 from veriledger.ledger.models import Account, JournalEntry, JournalLine
 from veriledger.ledger.money import Money
+from veriledger.risk.models import Anomaly, RuleCode
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1")
@@ -183,6 +184,51 @@ def account_balance(account_id: UUID, _: Reader, request: Request) -> dict[str, 
         "account_id": account_id,
         "currency": money.currency,
         "balance_minor": money.amount_minor,
+    }
+
+
+@router.get("/risk/signals")
+def risk_signals(
+    _: Reader,
+    request: Request,
+    rule: RuleCode | None = None,
+    payment_id: UUID | None = None,
+    after: Annotated[int, Query(ge=0, le=_BIGINT_MAX)] = 0,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> dict[str, Any]:
+    """Risk flags in id order, a page at a time. A flag is for a person to check: nothing
+    acts on it. Ids are assigned when a flag is written, not when it commits, so a
+    reader that follows the newest flags can miss one that committed late."""
+    engine: Engine = request.app.state.engine
+    query = (
+        select(Anomaly.__table__, JournalEntry.transaction_id.label("payment_id"))
+        .join(JournalEntry, JournalEntry.id == Anomaly.entry_id)
+        .where(Anomaly.id > after)
+        .order_by(Anomaly.id)
+        .limit(limit + 1)  # one extra row says whether another page exists
+    )
+    if rule is not None:
+        query = query.where(Anomaly.rule_code == rule)
+    if payment_id is not None:
+        query = query.where(JournalEntry.transaction_id == payment_id)
+    with engine.connect() as conn:
+        rows = conn.execute(query).all()
+    page = rows[:limit]
+    shown = (
+        "id",
+        "source",
+        "rule_code",
+        "rule_version",
+        "anomaly_score",
+        "entry_id",
+        "payment_id",
+        "related_entry_id",
+        "evidence",
+        "detected_at",
+    )
+    return {
+        "signals": [{name: getattr(row, name) for name in shown} for row in page],
+        "next_after": page[-1].id if len(rows) > limit else None,
     }
 
 
