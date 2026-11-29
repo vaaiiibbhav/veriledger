@@ -4,7 +4,7 @@ Financial risk, reconciliation and audit platform. Synthetic data only.
 
 VeriLedger is built as a correct ledger first and an AI investigator second. The financial core enforces its invariants in PostgreSQL and is tested without any LLM in the process. See [ADR-0001](docs/adr/0001-postgres-truth-no-llm-in-core.md).
 
-**Status: M2a (intake API and event delivery).** A payment submitted over HTTP is posted to a double-entry ledger by a worker, exactly once in effect. Risk flags (M2b), settlement and reconciliation are not built yet.
+**Status: M2 (intake, event delivery and advisory risk flags).** A payment submitted over HTTP is posted to a double-entry ledger by a worker, exactly once in effect. Afterwards two rules and an Isolation Forest may flag it for a person to check. Settlement and reconciliation are not built yet.
 
 ## What the database guarantees
 
@@ -21,9 +21,12 @@ These hold for any SQL the application role sends, not only through the services
 | A payment leaves `ACCEPTED` once, and nothing else about it changes | a trigger and column grants |
 | A payment has at most one original entry | partial unique index |
 | Every new payment and entry queues one event in the same transaction | triggers; the app cannot add or remove events |
-| Changes to accounts, entries, payments and API keys are logged with the database login, and the log cannot be changed | triggers and privileges |
-| Entries, lines, idempotency claims, payments and the audit log are never deleted or truncated | privileges and triggers |
-| The server alone sets transaction ids, account, line, event and audit ids, and creation and posting times | column-level grants |
+| Changes to accounts, entries, payments, API keys, risk flags and thresholds are logged with the database login, and the log cannot be changed | triggers and privileges |
+| Entries, lines, idempotency claims, payments, the audit log and risk flags are never deleted or truncated | privileges and triggers |
+| The server alone sets transaction ids, account, line, event, audit and flag ids, and creation, posting and detection times | column-level grants |
+| A risk flag is a rule's (a code, no score) or the model's (a score in (0, 1], no code), never both | check constraints |
+| An entry has at most one flag for each rule and at most one model flag | unique constraint and index |
+| The application reads risk thresholds and cannot change them | privileges |
 
 How the ledger is enforced, and what it does **not** protect against, is in [ADR-0003](docs/adr/0003-ledger-enforcement.md). The audit log's actor field is a claim the database records but cannot verify ([ADR-0005](docs/adr/0005-authentication-and-audit.md)).
 
@@ -37,13 +40,47 @@ Each guarantee above has a test that removes its protection and shows the bad wr
 POST /v1/transactions  -> payment stored as ACCEPTED, event queued      (202)
 relay                  -> sends the event id to a Redis stream
 posting worker         -> journal entry + AWAITING_SETTLEMENT, in one transaction
+relay                  -> sends the new entry's event to a second stream
+risk worker            -> the rules, then the model, which may add flags
 ```
 
 Delivery is at least once and posting happens once in effect. A message carries only an event id, and PostgreSQL holds the record of unfinished work, so losing Redis costs a delay, not the work. An event gets at most five attempts, counting any that crashed, and is then dead-lettered to `vl:dlq` and the payment marked `FAILED`. A payment without enough funds is marked `REJECTED` at once. The design and its limits are in [ADR-0004](docs/adr/0004-event-delivery.md).
 
-Until the risk worker arrives in M2b, nothing reads `vl:risk.evaluate`. That stream and the `veriledger_outbox_unprocessed` gauge grow with every posting, and once the stream passes 10,000 messages, events lost from it are no longer sent again.
-
 Payments are not ordered: one that spends money sent by another may be rejected if it is posted first. Wait until the funding payment has posted.
+
+## Risk flags
+
+A flag is advice. It never blocks, delays or reverses a posting, and nothing acts on it. The risk worker is a process of its own, and the ledger, intake and posting code never load it. The design and its limits are in [ADR-0006](docs/adr/0006-advisory-risk.md).
+
+| Rule | Flags a payout when | Starting thresholds, not tuned |
+|---|---|---|
+| `DUPLICATE_PAYOUT` | it repeats an earlier payout: same account, counterparty, currency and amount, within the window | window 10 minutes |
+| `VELOCITY_SPIKE` | the hour that ends with it holds at least the minimum number of payouts from the account, and more than the multiple of the account's usual number per hour | window 1 hour, history 7 days, minimum 5, multiple 3 |
+
+Both ignore reversed payouts, and give the same flags whatever order events arrive in. An Isolation Forest also scores INR payouts, and flags those above the 99th percentile of its training scores. It trains in memory on the last 30 days, stays off below 256 payouts, and its quality is **not measured**.
+
+Change a threshold with the operator CLI, which uses the admin login. The change is audited, and every flag keeps the thresholds that raised it:
+
+```
+uv run --env-file .env python -m veriledger.ops set-threshold --rule VELOCITY_SPIKE --set min_count=8
+```
+
+### What the rules catch on planted data
+
+One [committed run](eval/runs/risk-rules-seed2026-8898a0d.json): seed 2026, 5,070 payouts planted on 153 accounts, at the starting thresholds.
+
+| Rule | Counted per | Planted positives caught | False positives | Precision | Recall |
+|---|---|---|---|---|---|
+| `DUPLICATE_PAYOUT` | payout | 20 of 24 | 5 | 0.80 | 0.83 |
+| `VELOCITY_SPIKE` | account | 25 of 29 | 5 | 0.83 | 0.86 |
+
+The generator plants cases the rules should get wrong, so these ratios follow from its mix. The misses are the patterns built to slip past: a resubmission after the window, and a drain whose payouts are more than twenty minutes apart. The false positives are look-alikes that a rule cannot tell apart: a legitimate repeat order, and a new merchant's first busy hour. This shows which planted patterns each rule catches. It says nothing about real payments.
+
+To run it again (it writes to `eval/runs/` only from a clean working tree, and needs the test database, which the test suite leaves ready):
+
+```
+uv run --env-file .env python eval/risk_eval.py --seed 2026
+```
 
 ## Prerequisites
 
@@ -67,6 +104,7 @@ Run each of these in its own terminal:
 uv run --env-file .env uvicorn veriledger.app:create_app --factory --host 127.0.0.1 --port 8000
 uv run --env-file .env python -m veriledger.events relay
 uv run --env-file .env python -m veriledger.events posting
+uv run --env-file .env python -m veriledger.risk
 ```
 
 Create two accounts and an API key. Each command prints the new id or token. The token is shown only once.
@@ -87,6 +125,17 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/v1/transactions -Heade
 
 Sending it again returns the same payment id, with its current state. `ops revoke-key --key-id <id>` revokes a key; the id is the middle part of the token.
 
+To see a flag, pay the same payee the same amount twice. Once the deposit has posted, send two payouts, then read the flags:
+
+```
+foreach ($n in 1, 2) {
+  $headers = @{ Authorization = "Bearer <token>"; "Idempotency-Key" = "payout-$n" }
+  $body = @{ external_ref = "payout-$n"; kind = "PAYOUT"; debit_account_id = "<wallet id>"; credit_account_id = "<cash id>"; amount_minor = 1500; currency = "INR"; counterparty_ref = "vendor-7" } | ConvertTo-Json
+  Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/v1/transactions -Headers $headers -ContentType application/json -Body $body
+}
+(Invoke-RestMethod -Uri http://127.0.0.1:8000/v1/risk/signals -Headers @{ Authorization = "Bearer <token>" }).signals
+```
+
 ## API
 
 | Endpoint | Scope |
@@ -95,13 +144,14 @@ Sending it again returns the same payment id, with its current state. `ops revok
 | `GET /v1/transactions/{id}`: state, entry id and history | `read` |
 | `GET /v1/accounts/{id}/balance` | `read` |
 | `GET /v1/accounts/{id}/ledger?after=&limit=` | `read` |
+| `GET /v1/risk/signals?rule=&payment_id=&after=&limit=`: risk flags | `read` |
 | `GET /health`, `/ready`, `/metrics` | none |
 
 Errors are RFC 9457 problem documents with a stable `code` and a `trace_id` that also appears in the server log. Interactive documentation is at `/docs`.
 
-Authorisation is coarse: any write key can move money between any two accounts, and any read key can read any account. A payment is visible only to the client that created it. This suits synthetic, single-tenant data and nothing else. The server speaks plain HTTP and is meant to stay on 127.0.0.1.
+Authorisation is coarse: any write key can move money between any two accounts, and any read key can read any account and every risk flag. A payment is visible only to the client that created it. This suits synthetic, single-tenant data and nothing else. The server speaks plain HTTP and is meant to stay on 127.0.0.1.
 
-The ledger is paged by line id. Ids are assigned when a line is written, not when it commits, so a reader that follows the newest lines can miss one that committed late.
+The ledger is paged by line id, and risk flags by flag id. Ids are assigned when a row is written, not when it commits, so a reader that follows the newest rows can miss one that committed late.
 
 `/metrics` reports unpublished and unprocessed events, the oldest unpublished event's age, dead-lettered events, each stream's lag and pending count, and the length of the dead-letter stream.
 
@@ -154,7 +204,7 @@ Tests rebuild the `veriledger_test` database from nothing on every run, and use 
 
 | Role | Used by | Can |
 |---|---|---|
-| `veriledger_admin` | Alembic, init script, the operator CLI's key commands | everything (superuser) |
+| `veriledger_admin` | Alembic, init script, the operator CLI's key and threshold commands (and tests, on the test database only) | everything (superuser) |
 | `veriledger_app` | API and workers, the operator CLI's account command | only what each migration grants. Not a superuser, owns nothing, cannot run DDL or disable triggers. Its sessions have lock, statement and idle timeouts |
 
 The init script in `docker/postgres/initdb/` runs only when the data volume is empty. `docker compose down -v` resets it, deleting all local data.
@@ -163,10 +213,15 @@ The init script in `docker/postgres/initdb/` runs only when the data volume is e
 
 - **Balances can overflow.** Amounts and balances are 64-bit integers, and the API accepts any amount in that range. Very large payments can push an account that allows negative balances past it. Reading that account's balance then answers 500 until offsetting entries are posted ([ADR-0003](docs/adr/0003-ledger-enforcement.md)).
 - **A reversal may name any payment.** Only original entries are checked against the payment they name. Nothing in the API posts reversals.
+- **A very large payout may not be flagged.** Neither rule looks at amounts, and the model does not score a value beyond its training range as more unusual than the extremes it trained on.
+- **Some payouts are never evaluated or scored.** A dead-lettered risk event gets no flags until it is replayed by hand, and a payout evaluated while the model is off or failing is not scored later.
+- **Rules cost more as an account's history grows.** Each evaluation reads all of the account's payouts. A large enough history would reach the 10 second statement timeout and dead-letter its risk events. How large has not been measured.
+- **"Advice only" is a property of the code.** The risk worker uses the same database role as posting. A test shows it writes only flags, but the role could do more.
+- **Flags cannot be closed.** Cases and dispositions come in M4.
 
 ## Not measured
 
-Throughput, delivery latency and the cost of the audit log and the ledger check have not been measured.
+Throughput, delivery latency, the cost of the audit log and the ledger check, the model's quality and training time, and how fast the rules run have not been measured.
 
 ## Layout
 
@@ -176,6 +231,8 @@ src/veriledger/api/      keys, routes, problem details, metrics
 src/veriledger/intake/   payment model and submission
 src/veriledger/events/   outbox model, relay, consumer loop, posting handler
 src/veriledger/ledger/   money, errors, models, posting service
+src/veriledger/risk/     rules and their SQL, the model, the risk worker
+eval/                    history seeding, the rule evaluation and its committed runs
 migrations/              Alembic environment and revisions
 tests/unit/              no database needed
 tests/integration/       database rules, delivery, API, migrations, services
