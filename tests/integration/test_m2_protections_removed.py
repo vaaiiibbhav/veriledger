@@ -76,9 +76,9 @@ def test_without_the_trigger_a_payment_can_be_deleted(admin_conn: Connection) ->
 
 
 def test_the_truncate_guard_on_payments_works_by_itself(admin_conn: Connection) -> None:
-    """CASCADE also reaches the journal and the registry, whose own guards would hide
-    whether this one does anything. So they go first."""
-    for table in ("journal_entry", "journal_line", "idempotency_key"):
+    """CASCADE also reaches the journal, the registry and the risk flags, whose own
+    guards would hide whether this one does anything. So they go first."""
+    for table in ("journal_entry", "journal_line", "idempotency_key", "reconciliation_anomalies"):
         admin_conn.execute(text(f"DROP TRIGGER {table}_no_truncate ON {table}"))
     truncate = text("TRUNCATE payment_transaction CASCADE")
     with pytest.raises(IntegrityError) as caught, admin_conn.begin_nested():

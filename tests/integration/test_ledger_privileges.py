@@ -31,6 +31,18 @@ INSERTABLE: dict[str, frozenset[str]] = {
             "actor",
         }
     ),
+    "reconciliation_anomalies": frozenset(
+        {
+            "source",
+            "rule_code",
+            "rule_version",
+            "anomaly_score",
+            "entry_id",
+            "related_entry_id",
+            "evidence",
+        }
+    ),
+    "risk_rule_config": frozenset(),
     "v_account_balance": frozenset(),
 }
 # relation -> the columns the app may update. Everything else is read-only to it.

@@ -125,6 +125,10 @@ ADD_KEY = text(
     "INSERT INTO api_key (id, client_id, secret_hash, scopes) "
     "VALUES ('0123456789abcdef', 'tests', repeat('a', 64), ARRAY['read'])"
 )
+ADD_FLAG = text(
+    "INSERT INTO reconciliation_anomalies (source, anomaly_score, entry_id, evidence) "
+    "VALUES ('MODEL', 0.5, :entry, '{}')"
+)
 
 
 @pytest.mark.parametrize(
@@ -137,6 +141,7 @@ ADD_KEY = text(
         ("api_key", "0007"),
         ("payment_transaction", "0008"),
         ("outbox_events", "0009"),
+        ("reconciliation_anomalies", "0010"),
     ],
 )
 def test_downgrade_refuses_to_drop_rows_without_opting_in(
@@ -160,6 +165,9 @@ def test_downgrade_refuses_to_drop_rows_without_opting_in(
                 post(conn, [debit(a, 1), credit(b, 1)])  # an entry without a claim
             if table in ("payment_transaction", "outbox_events"):
                 insert_payment(conn)  # from 0009 this also queues an event
+            if table == "reconciliation_anomalies":
+                entry = post(conn, [debit(a, 1), credit(b, 1)])
+                conn.execute(ADD_FLAG, {"entry": entry})
     if table == "idempotency_key":
         service.post_entry(
             app_engine,
@@ -175,6 +183,28 @@ def test_downgrade_refuses_to_drop_rows_without_opting_in(
         command.downgrade(alembic_config(), "base")
 
     assert current_revisions(admin_engine) == head  # one transaction: nothing was dropped
+
+
+def test_a_downgrade_refuses_to_drop_changed_thresholds_but_not_untouched_ones(
+    alembic_config: Callable[..., Config], rebuild: Callable[..., None], admin_engine: Engine
+) -> None:
+    rebuild("0010")
+    command.downgrade(alembic_config(), "0009")  # the seeded defaults hold nobody's work
+    command.upgrade(alembic_config(), "0010")
+    with admin_engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE risk_rule_config SET params = '{\"window_seconds\": 60}' "
+                "WHERE rule_code = 'DUPLICATE_PAYOUT'"
+            )
+        )
+    head = current_revisions(admin_engine)
+
+    with pytest.raises(RuntimeError, match="risk_rule_config has changed thresholds"):
+        command.downgrade(alembic_config(), "0009")
+
+    assert current_revisions(admin_engine) == head
+    command.upgrade(alembic_config(), "head")
 
 
 def test_an_allowed_downgrade_drops_payment_claims_and_keeps_ledger_claims(

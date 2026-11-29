@@ -9,7 +9,8 @@ import veriledger.api.models
 import veriledger.audit
 import veriledger.events.models
 import veriledger.intake.models
-import veriledger.ledger.models  # noqa: F401
+import veriledger.ledger.models
+import veriledger.risk.models  # noqa: F401
 from veriledger.config import require_database_url
 from veriledger.db import Base, make_engine
 
