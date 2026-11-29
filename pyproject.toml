@@ -9,6 +9,7 @@ dependencies = [
     "fastapi>=0.165.0",
     "psycopg[binary]>=3.3.9",
     "redis>=8.2.0",
+    "scikit-learn>=1.9.1",
     "sqlalchemy>=2.1.9",
     "uvicorn>=0.54.0",
 ]
@@ -37,6 +38,10 @@ select = ["E", "W", "F", "I", "B", "UP", "S", "SIM", "RUF", "DTZ", "T20", "PT", 
 strict = true
 warn_unreachable = true
 files = ["src", "tests", "migrations", "eval"]
+
+[[tool.mypy.overrides]]
+module = ["sklearn.*"]  # ships no type information
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
