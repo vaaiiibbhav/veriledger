@@ -10,6 +10,7 @@ from redis.retry import Retry
 from veriledger.events.models import Topic
 
 DEAD_LETTERS = "vl:dlq"
+_LARGEST_ID = 2**63 - 1
 # One group per stream: one `processed_at` per event is then enough (ADR-0004).
 GROUPS = {Topic.TXN_ACCEPTED: "cg:posting", Topic.RISK_EVALUATE: "cg:risk"}
 
@@ -40,11 +41,23 @@ def ensure_group(redis: Redis, topic: Topic) -> None:
             raise
 
 
-def has_undelivered(redis: Redis, topic: Topic) -> bool:
-    """Whether anything on the stream is still waiting for its group. Asked this way,
-    rather than through XINFO's lag, because Redis cannot always compute a lag."""
+def event_id_of(fields: dict[str, str]) -> int | None:
+    """The outbox id a message names. Messages are untrusted: anything but a plausible
+    id is None."""
+    value = fields.get("event_id", "")
+    if value.isascii() and value.isdigit() and int(value) <= _LARGEST_ID:
+        return int(value)
+    return None
+
+
+def waiting_events(redis: Redis, topic: Topic, *, limit: int) -> list[int] | None:
+    """The events with a message still waiting for the topic's group, or None if more
+    than `limit` messages wait."""
     ensure_group(redis, topic)
     stream = stream_of(topic)
     groups: Any = redis.xinfo_groups(stream)  # redis-py's own types are too wide
     [last] = [g["last-delivered-id"] for g in groups if g["name"] == GROUPS[topic]]
-    return bool(redis.xrange(stream, min=f"({last}", count=1))
+    waiting: Any = redis.xrange(stream, min=f"({last}", count=limit + 1)
+    if len(waiting) > limit:
+        return None
+    return [event for _, fields in waiting if (event := event_id_of(fields)) is not None]

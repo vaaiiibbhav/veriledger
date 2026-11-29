@@ -20,13 +20,15 @@ UNPUBLISHED = text(
     "WHERE published_at IS NULL AND processed_at IS NULL AND dead_lettered_at IS NULL "
     "ORDER BY id LIMIT :batch FOR UPDATE SKIP LOCKED"
 )
-# Sent a while ago and still open: the message may have been lost.
+# Sent a while ago, still open, and with no message waiting: it may have been lost.
 LOST = text(
     "SELECT id, topic FROM outbox_events "
     "WHERE topic = :topic AND processed_at IS NULL AND dead_lettered_at IS NULL "
-    "AND published_at < now() - :older_than "
+    "AND published_at < now() - :older_than AND id <> ALL(CAST(:waiting AS bigint[])) "
     "ORDER BY id LIMIT :batch FOR UPDATE SKIP LOCKED"
 )
+# A consumer with more than this waiting is far behind, and the list too long to take.
+BACKLOG_LIMIT = 10_000
 MARK_PUBLISHED = text(
     "UPDATE outbox_events SET published_at = now(), publish_count = publish_count + 1 "
     "WHERE id = :id"
@@ -43,12 +45,13 @@ def republish_lost(engine: Engine, redis: Redis, *, older_than: timedelta, batch
     """Send again the open events whose messages seem to be gone. Returns how many."""
     sent = 0
     for topic in Topic:
-        # While anything is still waiting, the consumer will get there, and sending
-        # again would only add duplicates behind it.
-        if streams.has_undelivered(redis, topic):
+        # An event whose message is still waiting is not lost: the consumer will get
+        # there, and sending it again would only add a duplicate behind the first.
+        waiting = streams.waiting_events(redis, topic, limit=BACKLOG_LIMIT)
+        if waiting is None:
             continue
+        wanted = {"topic": topic, "older_than": older_than, "waiting": waiting, "batch": batch}
         with engine.begin() as conn:
-            wanted = {"topic": topic, "older_than": older_than, "batch": batch}
             sent += _send(conn, redis, conn.execute(LOST, wanted).all())
     return sent
 

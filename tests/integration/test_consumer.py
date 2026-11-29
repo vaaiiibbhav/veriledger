@@ -276,6 +276,34 @@ def test_a_handler_that_kills_its_process_also_reaches_the_limit(
     assert pending(delivery) == 0
 
 
+def test_a_new_duplicate_cannot_cut_off_an_attempt_that_may_be_running(
+    app_engine: Engine, delivery: Redis, queued: Submitted
+) -> None:
+    """Another worker has counted the last attempt and not yet locked the event."""
+    with app_engine.begin() as conn:
+        conn.execute(
+            text("UPDATE outbox_events SET attempts = :count WHERE aggregate_id = :id"),
+            {"count": consumer.MAX_ATTEMPTS, "id": queued.payment_id},
+        )
+    taken = consumer.consume_once(
+        app_engine,
+        delivery,
+        POSTING,
+        consumer="worker-2",
+        block_ms=100,
+        reclaim_idle_ms=60_000,  # reads the duplicate as a new message
+    )
+    assert taken == 1
+    assert dead_letters(delivery) == []
+    assert state_of(app_engine, queued.payment_id) == ("ACCEPTED", None)
+    assert pending(delivery) == 1
+
+    work(app_engine, delivery)  # nobody finished it, so the reclaimed message ends it
+    assert len(dead_letters(delivery)) == 1
+    assert state_of(app_engine, queued.payment_id) == ("FAILED", "PROCESSING_FAILED")
+    assert pending(delivery) == 0
+
+
 def test_a_dead_letter_changes_nothing_unless_its_consumer_says_so(
     app_engine: Engine, delivery: Redis, queued: Submitted
 ) -> None:

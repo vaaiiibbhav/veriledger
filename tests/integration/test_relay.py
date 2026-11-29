@@ -162,6 +162,34 @@ def test_a_consumer_that_is_only_slow_gets_nothing_republished(
     assert published_ids(delivery).count(event_id) == 1
 
 
+def test_a_waiting_backlog_does_not_hold_back_a_lost_event(
+    app_engine: Engine, delivery: Redis
+) -> None:
+    """New traffic must not keep an event that Redis lost from being sent again."""
+    _, lost_id = only_the_payment_event(app_engine, delivery)
+    delivery.flushdb()
+    newer = submit_funded(app_engine)
+    relay.publish_pending(app_engine, delivery, batch=1000)  # nobody reads it yet
+
+    assert relay.republish_lost(app_engine, delivery, older_than=NOW) == 1
+
+    newer_id = str(event_of(app_engine, newer.payment_id).id)
+    ids = published_ids(delivery)
+    assert (ids.count(lost_id), ids.count(newer_id)) == (1, 1)
+
+
+def test_a_backlog_too_long_to_list_postpones_republishing(
+    app_engine: Engine, delivery: Redis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(relay, "BACKLOG_LIMIT", 1)
+    only_the_payment_event(app_engine, delivery)
+    delivery.flushdb()
+    for _ in range(2):
+        submit_funded(app_engine)
+    relay.publish_pending(app_engine, delivery, batch=1000)
+    assert relay.republish_lost(app_engine, delivery, older_than=NOW) == 0
+
+
 def test_a_recently_published_event_is_left_alone(app_engine: Engine, delivery: Redis) -> None:
     only_the_payment_event(app_engine, delivery)
     delivery.flushdb()

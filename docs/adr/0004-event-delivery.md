@@ -25,7 +25,7 @@ Two facts about Redis in this stack, observed on `redis:8.10.3` before this deci
 - In one transaction: claim unpublished rows `FOR UPDATE SKIP LOCKED`, `XADD` each, set `published_at`, commit. A crash in between publishes again, so delivery is at least once.
 - A message carries the event id and nothing else. Consumers load everything from Postgres. An unknown id is logged and dropped.
 - Streams have no length cap.
-- **Re-drive:** an event is published again only if it is neither processed nor dead-lettered, was published longer ago than a set interval, and its consumer group has nothing left undelivered. This recovers lost or trimmed messages without republishing a slow consumer's backlog over and over. A missing stream or group is recreated first.
+- **Re-drive:** an event is published again only if it is neither processed nor dead-lettered, was published longer ago than a set interval, and has no message still waiting for its consumer group. This recovers lost or trimmed messages without republishing a slow consumer's backlog, and a steady backlog of newer events does not hold a lost one back. With more than 10,000 messages waiting, the topic is left alone until the consumer catches up. A missing stream or group is recreated first.
 - No ordering is promised, and no consumer may need it.
 
 ### Consumers
@@ -34,7 +34,7 @@ One consumer group per stream. For each delivery:
 2. In a second transaction, lock the event row, check again that it is open, run the handler and set `processed_at`.
 3. `XACK` and `XDEL`, only after that commit.
 
-An unacked message is reclaimed with `XAUTOCLAIM`. An event is dead-lettered when its fifth attempt fails, or, without running the handler again, when the count passes five because earlier handlers never finished. The dead letter goes to `vl:dlq` before the commit that records it, so a crash can duplicate the entry in Redis but not lose it. Only a dead-lettered `txn.accepted` event changes a payment (to `FAILED`).
+An unacked message is reclaimed with `XAUTOCLAIM`. An event is dead-lettered when its fifth attempt fails, or, without running the handler again, when the count passes five because earlier handlers never finished. Only a reclaimed message may do the second: a newly read duplicate could arrive between another worker counting the fifth attempt and locking the event, so it is left unacked and looked at again after the reclaim delay. The dead letter goes to `vl:dlq` before the commit that records it, so a crash can duplicate the entry in Redis but not lose it. Only a dead-lettered `txn.accepted` event changes a payment (to `FAILED`).
 
 A business rejection, such as insufficient funds, is an outcome and not a failure. The posting rolls back, and a second transaction records `REJECTED` with the error code and closes the event.
 

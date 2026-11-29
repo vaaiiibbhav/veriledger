@@ -28,7 +28,6 @@ log = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 5
 MAX_REPORT = 8000
-_LARGEST_ID = 2**63 - 1
 
 COUNT_ATTEMPT = text(
     "UPDATE outbox_events SET attempts = attempts + 1 "
@@ -86,17 +85,20 @@ def consume_once(
             raise
         streams.ensure_group(redis, topic)  # a new or flushed Redis
         reply = ["0-0", [], []]
-    messages: list[tuple[str, dict[str, str]]] = list(reply[1])
-    if len(messages) < batch:
-        wait = None if messages or not block_ms else block_ms  # BLOCK 0 would never return
+    reclaimed: list[tuple[str, dict[str, str]]] = list(reply[1])
+    new: list[tuple[str, dict[str, str]]] = []
+    if len(reclaimed) < batch:
+        wait = None if reclaimed or not block_ms else block_ms  # BLOCK 0 would never return
         fresh: Any = redis.xreadgroup(
-            group, consumer, {stream: ">"}, count=batch - len(messages), block=wait
+            group, consumer, {stream: ">"}, count=batch - len(reclaimed), block=wait
         )
-        for _, new in fresh or []:
-            messages += new
-    for message_id, fields in messages:
-        _deliver(engine, redis, subscription, message_id, fields)
-    return len(messages)
+        for _, read in fresh or []:
+            new += read
+    for message_id, fields in reclaimed:
+        _deliver(engine, redis, subscription, message_id, fields, reclaimed=True)
+    for message_id, fields in new:
+        _deliver(engine, redis, subscription, message_id, fields, reclaimed=False)
+    return len(reclaimed) + len(new)
 
 
 def _deliver(
@@ -105,8 +107,10 @@ def _deliver(
     subscription: Subscription,
     message_id: str,
     fields: dict[str, str],
+    *,
+    reclaimed: bool,
 ) -> None:
-    event_id = _event_id(fields)
+    event_id = streams.event_id_of(fields)
     claimed = None
     if event_id is not None:
         with engine.begin() as conn:
@@ -116,6 +120,12 @@ def _deliver(
     if event_id is None or claimed is None:
         log.info("dropping message %s: it names no open event", message_id)
     elif claimed.attempts > MAX_ATTEMPTS:
+        if not reclaimed:
+            # A duplicate of a message that another worker may be handling right now:
+            # between counting the last attempt and locking the event, nothing shows
+            # that it is running. Left unacknowledged, this comes back after the
+            # reclaim delay, when that attempt has finished or its worker has died.
+            return
         report = f"not run again: {MAX_ATTEMPTS} earlier attempts did not finish"
         _dead_letter(engine, redis, subscription, event_id, claimed.aggregate_id, report)
     else:
@@ -136,14 +146,6 @@ def _deliver(
                 return  # not acknowledged, so it is reclaimed and tried again
             _dead_letter(engine, redis, subscription, event_id, claimed.aggregate_id, report)
     _ack(redis, subscription.topic, message_id)
-
-
-def _event_id(fields: dict[str, str]) -> int | None:
-    """Messages are untrusted: anything but a plausible id is dropped."""
-    value = fields.get("event_id", "")
-    if value.isascii() and value.isdigit() and int(value) <= _LARGEST_ID:
-        return int(value)
-    return None
 
 
 def _handle(engine: Engine, subscription: Subscription, event_id: int, aggregate_id: UUID) -> None:
