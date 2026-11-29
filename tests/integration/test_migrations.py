@@ -136,6 +136,7 @@ ADD_KEY = text(
         ("audit_log", "0007"),
         ("api_key", "0007"),
         ("payment_transaction", "0008"),
+        ("outbox_events", "0009"),
     ],
 )
 def test_downgrade_refuses_to_drop_rows_without_opting_in(
@@ -157,8 +158,8 @@ def test_downgrade_refuses_to_drop_rows_without_opting_in(
             a, b = open_account(conn, allow_negative=True), open_account(conn, allow_negative=True)
             if table == "journal_entry":
                 post(conn, [debit(a, 1), credit(b, 1)])  # an entry without a claim
-            if table == "payment_transaction":
-                insert_payment(conn)
+            if table in ("payment_transaction", "outbox_events"):
+                insert_payment(conn)  # from 0009 this also queues an event
     if table == "idempotency_key":
         service.post_entry(
             app_engine,

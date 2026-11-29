@@ -15,6 +15,7 @@ INSERTABLE: dict[str, frozenset[str]] = {
         {"id", "description", "actor", "reverses_entry_id", "transaction_id"}
     ),
     "journal_line": frozenset({"entry_id", "account_id", "currency", "direction", "amount_minor"}),
+    "outbox_events": frozenset(),
     "payment_transaction": frozenset(
         {
             "id",
@@ -34,6 +35,16 @@ INSERTABLE: dict[str, frozenset[str]] = {
 }
 # relation -> the columns the app may update. Everything else is read-only to it.
 UPDATABLE: dict[str, frozenset[str]] = {
+    "outbox_events": frozenset(
+        {
+            "published_at",
+            "publish_count",
+            "attempts",
+            "processed_at",
+            "dead_lettered_at",
+            "last_error",
+        }
+    ),
     "payment_transaction": frozenset({"state", "error_code"}),
 }
 # Table-wide privileges the app role must hold on no relation (MAINTAIN is new in PostgreSQL 17).
