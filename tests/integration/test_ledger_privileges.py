@@ -6,6 +6,8 @@ from sqlalchemy import Engine, text
 # timestamps and transaction ids are left out: the server sets them.
 INSERTABLE: dict[str, frozenset[str]] = {
     "account": frozenset({"code", "name", "type", "currency", "allow_negative"}),
+    "api_key": frozenset(),
+    "audit_log": frozenset(),
     "idempotency_key": frozenset({"client_id", "key", "request_fingerprint", "entry_id"}),
     "journal_entry": frozenset({"id", "description", "actor", "reverses_entry_id"}),
     "journal_line": frozenset({"entry_id", "account_id", "currency", "direction", "amount_minor"}),

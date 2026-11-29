@@ -4,7 +4,10 @@ from logging.config import fileConfig
 
 from alembic import context
 
-import veriledger.ledger.models  # noqa: F401  (registers the tables on Base.metadata)
+# The model modules register their tables on Base.metadata.
+import veriledger.api.models
+import veriledger.audit
+import veriledger.ledger.models  # noqa: F401
 from veriledger.config import require_database_url
 from veriledger.db import Base, make_engine
 

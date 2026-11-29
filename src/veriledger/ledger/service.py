@@ -16,6 +16,7 @@ from sqlalchemy import Connection, Engine, insert, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError
 
+from veriledger.audit import set_actor
 from veriledger.ledger import errors
 from veriledger.ledger.models import (
     Account,
@@ -122,6 +123,7 @@ def _post(
         ).first()
         if claimed is None:
             return _replay(conn, client_id, idempotency_key, fingerprint)
+        set_actor(conn, request.actor)
         conn.execute(
             insert(JournalEntry).values(
                 id=entry_id,
