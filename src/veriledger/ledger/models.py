@@ -13,6 +13,7 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Identity,
+    Index,
     Text,
     UniqueConstraint,
     false,
@@ -62,6 +63,10 @@ class JournalEntry(Base):
     __table_args__ = (
         CheckConstraint("btrim(actor) <> ''", name="actor_not_blank"),
         CheckConstraint("reverses_entry_id <> id", name="not_self_reversal"),
+        # At most one original entry for each payment (C2). Reversals may name it too.
+        Index(
+            None, "transaction_id", unique=True, postgresql_where=sql("reverses_entry_id IS NULL")
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
@@ -75,6 +80,8 @@ class JournalEntry(Base):
     reverses_entry_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("journal_entry.id"), unique=True
     )
+    # The business transaction the entry settles. The table lives in `intake.models`.
+    transaction_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("payment_transaction.id"))
 
 
 class JournalLine(Base):
@@ -95,7 +102,8 @@ class JournalLine(Base):
 
 
 class IdempotencyKey(Base):
-    """One row per accepted request, written in the same transaction as its entry."""
+    """One row per accepted request, written in the same transaction as its result: a
+    journal entry, or a payment to be posted later."""
 
     __tablename__ = "idempotency_key"
     __table_args__ = (
@@ -104,13 +112,17 @@ class IdempotencyKey(Base):
         ),
         CheckConstraint("btrim(key) <> '' AND char_length(key) <= 255", name="key_valid"),
         CheckConstraint("request_fingerprint ~ '^[0-9a-f]{64}$'", name="fingerprint_format"),
+        CheckConstraint("num_nonnulls(entry_id, payment_id) = 1", name="one_result"),
     )
 
     client_id: Mapped[str] = mapped_column(Text, primary_key=True)
     key: Mapped[str] = mapped_column(Text, primary_key=True)
     request_fingerprint: Mapped[str] = mapped_column(Text)
-    # Deferred: the key is claimed before its entry is inserted.
-    entry_id: Mapped[uuid.UUID] = mapped_column(
+    # Deferred: the key is claimed before its result is inserted.
+    entry_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("journal_entry.id", deferrable=True, initially="DEFERRED")
+    )
+    payment_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("payment_transaction.id", deferrable=True, initially="DEFERRED")
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -71,6 +71,26 @@ class AccountNotFoundError(LedgerError):
     message = "account not found"
 
 
+class DuplicateExternalRefError(LedgerError):
+    code = "DUPLICATE_EXTERNAL_REF"
+    message = "a payment with this external reference already exists"
+
+
+class PaymentEntryMismatchError(LedgerError):
+    code = "PAYMENT_ENTRY_MISMATCH"
+    message = "a payment's state and its journal entry do not agree"
+
+
+class IllegalPaymentTransitionError(LedgerError):
+    code = "ILLEGAL_PAYMENT_TRANSITION"
+    message = "a payment can only leave the accepted state, and only once"
+
+
+class PaymentAlreadyPostedError(LedgerError):
+    code = "PAYMENT_ALREADY_POSTED"
+    message = "the payment already has a journal entry"
+
+
 # Constraint names raised by the triggers and declared by the migrations.
 _BY_CONSTRAINT: dict[str, type[LedgerError]] = {
     "ledger_entry_balanced": UnbalancedEntryError,
@@ -84,6 +104,12 @@ _BY_CONSTRAINT: dict[str, type[LedgerError]] = {
     "fk_journal_line_account_id_account": AccountCurrencyMismatchError,
     "uq_account_code": DuplicateAccountCodeError,
     "ledger_isolation_level": UnsupportedIsolationLevelError,
+    "payment_entry_agreement": PaymentEntryMismatchError,
+    "payment_transition": IllegalPaymentTransitionError,
+    "ix_journal_entry_transaction_id": PaymentAlreadyPostedError,
+    "uq_payment_transaction_client_id": DuplicateExternalRefError,
+    "fk_payment_transaction_debit_account_id_account": AccountCurrencyMismatchError,
+    "fk_payment_transaction_credit_account_id_account": AccountCurrencyMismatchError,
 }
 
 

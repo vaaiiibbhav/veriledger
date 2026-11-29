@@ -1,8 +1,8 @@
 from uuid import UUID, uuid4
 
 import pytest
-from ledger_sql import entries_touching, inr
-from sqlalchemy import Engine
+from ledger_sql import entries_touching, inr, new_payment, set_state
+from sqlalchemy import Connection, Engine, text
 
 from veriledger.ledger import errors, service
 from veriledger.ledger.models import AccountType
@@ -219,6 +219,71 @@ def test_account_errors(app_engine: Engine) -> None:
             code=f"S-{uuid4()}",
             **(arguments | {"currency": "inr"}),  # type: ignore[arg-type]
         )
+
+
+def post_in(conn: Connection, *lines: LineSpec, payment: UUID | None = None) -> PostResult:
+    return service.post_entry_in(
+        conn,
+        client_id="tests",
+        idempotency_key=str(uuid4()),
+        actor="tests",
+        description="inside the caller's transaction",
+        lines=lines,
+        transaction_id=payment,
+    )
+
+
+def test_posting_on_the_callers_connection_commits_with_the_caller(
+    app_engine: Engine, funded: tuple[UUID, UUID]
+) -> None:
+    wallet, sink = funded
+    with app_engine.connect() as conn:
+        post_in(conn, debit(wallet, inr(40)), credit(sink, inr(40)))
+        assert service.balance(app_engine, wallet) == inr(100)  # not committed yet
+        conn.commit()
+    assert service.balance(app_engine, wallet) == inr(60)
+
+
+def test_a_rolled_back_caller_takes_the_posting_with_it(
+    app_engine: Engine, funded: tuple[UUID, UUID]
+) -> None:
+    wallet, sink = funded
+    with app_engine.connect() as conn:
+        post_in(conn, debit(wallet, inr(40)), credit(sink, inr(40)))
+        conn.rollback()
+    assert service.balance(app_engine, wallet) == inr(100)
+    assert entries_touching(app_engine, sink) == 0
+
+
+def test_the_callers_commit_reports_ledger_rules_as_domain_errors(
+    app_engine: Engine, funded: tuple[UUID, UUID]
+) -> None:
+    wallet, sink = funded
+    with (
+        pytest.raises(errors.InsufficientFundsError),
+        service.domain_errors(),
+        app_engine.begin() as conn,
+    ):
+        post_in(conn, debit(wallet, inr(150)), credit(sink, inr(150)))
+
+
+def test_a_posting_can_settle_a_payment(app_engine: Engine) -> None:
+    with app_engine.begin() as conn:
+        payment = new_payment(conn)
+    with app_engine.begin() as conn:
+        posted = post_in(
+            conn,
+            debit(payment.debit_account, inr(100)),
+            credit(payment.credit_account, inr(100)),
+            payment=payment.id,
+        )
+        set_state(conn, payment.id, "AWAITING_SETTLEMENT")
+    with app_engine.connect() as conn:
+        stored = conn.execute(
+            text("SELECT transaction_id FROM journal_entry WHERE id = :id"),
+            {"id": posted.entry_id},
+        ).scalar_one()
+    assert stored == payment.id
 
 
 def test_a_posting_at_another_isolation_level_is_refused(

@@ -33,6 +33,12 @@ def _db_error(constraint_name: str | None) -> DBAPIError:
         ("fk_journal_line_account_id_account", "ACCOUNT_CURRENCY_MISMATCH"),
         ("uq_account_code", "DUPLICATE_ACCOUNT_CODE"),
         ("ledger_isolation_level", "UNSUPPORTED_ISOLATION_LEVEL"),
+        ("payment_entry_agreement", "PAYMENT_ENTRY_MISMATCH"),
+        ("payment_transition", "ILLEGAL_PAYMENT_TRANSITION"),
+        ("ix_journal_entry_transaction_id", "PAYMENT_ALREADY_POSTED"),
+        ("uq_payment_transaction_client_id", "DUPLICATE_EXTERNAL_REF"),
+        ("fk_payment_transaction_debit_account_id_account", "ACCOUNT_CURRENCY_MISMATCH"),
+        ("fk_payment_transaction_credit_account_id_account", "ACCOUNT_CURRENCY_MISMATCH"),
     ],
 )
 def test_constraint_names_map_to_stable_codes(constraint: str, code: str) -> None:

@@ -7,6 +7,7 @@ from alembic import context
 # The model modules register their tables on Base.metadata.
 import veriledger.api.models
 import veriledger.audit
+import veriledger.intake.models
 import veriledger.ledger.models  # noqa: F401
 from veriledger.config import require_database_url
 from veriledger.db import Base, make_engine

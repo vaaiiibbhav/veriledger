@@ -6,8 +6,18 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from ledger_sql import credit, debit, inr, open_account, post, wait_for
+from ledger_sql import (
+    constraint_of,
+    credit,
+    debit,
+    inr,
+    insert_payment,
+    open_account,
+    post,
+    wait_for,
+)
 from sqlalchemy import Engine, text
+from sqlalchemy.exc import IntegrityError
 
 from veriledger.ledger import service
 
@@ -125,6 +135,7 @@ ADD_KEY = text(
         ("idempotency_key", "0004"),
         ("audit_log", "0007"),
         ("api_key", "0007"),
+        ("payment_transaction", "0008"),
     ],
 )
 def test_downgrade_refuses_to_drop_rows_without_opting_in(
@@ -146,6 +157,8 @@ def test_downgrade_refuses_to_drop_rows_without_opting_in(
             a, b = open_account(conn, allow_negative=True), open_account(conn, allow_negative=True)
             if table == "journal_entry":
                 post(conn, [debit(a, 1), credit(b, 1)])  # an entry without a claim
+            if table == "payment_transaction":
+                insert_payment(conn)
     if table == "idempotency_key":
         service.post_entry(
             app_engine,
@@ -161,6 +174,44 @@ def test_downgrade_refuses_to_drop_rows_without_opting_in(
         command.downgrade(alembic_config(), "base")
 
     assert current_revisions(admin_engine) == head  # one transaction: nothing was dropped
+
+
+def test_an_allowed_downgrade_drops_payment_claims_and_keeps_ledger_claims(
+    alembic_config: Callable[..., Config],
+    rebuild: Callable[..., None],
+    admin_engine: Engine,
+    app_engine: Engine,
+) -> None:
+    """The old registry has no room for a payment claim, so removing one is part of
+    removing payments. The registry is append-only again afterwards."""
+    rebuild("0008")
+    with app_engine.begin() as conn:
+        a, b = open_account(conn, allow_negative=True), open_account(conn, allow_negative=True)
+        payment = insert_payment(conn)
+        conn.execute(
+            text(
+                "INSERT INTO idempotency_key (client_id, key, request_fingerprint, payment_id) "
+                "VALUES ('tests', 'payment', repeat('a', 64), :payment)"
+            ),
+            {"payment": payment},
+        )
+    service.post_entry(
+        app_engine,
+        client_id="tests",
+        idempotency_key="entry",
+        actor="tests",
+        description="kept",
+        lines=[service.debit(a, inr(1)), service.credit(b, inr(1))],
+    )
+
+    command.downgrade(alembic_config("allow_data_loss=true"), "0007")
+
+    with admin_engine.connect() as conn:
+        assert conn.execute(text("SELECT key FROM idempotency_key")).scalars().all() == ["entry"]
+        with pytest.raises(IntegrityError) as caught:
+            conn.execute(text("DELETE FROM idempotency_key"))
+    assert constraint_of(caught.value) == "ledger_immutable"
+    command.upgrade(alembic_config(), "head")
 
 
 def test_downgrade_sees_rows_committed_while_it_waits(

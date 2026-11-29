@@ -59,14 +59,23 @@ def open_account(
     return account_id
 
 
-def insert_entry(conn: Connection, *, reverses: UUID | None = None, actor: str = "test") -> UUID:
+def insert_entry(
+    conn: Connection,
+    *,
+    reverses: UUID | None = None,
+    actor: str = "test",
+    payment: UUID | None = None,
+) -> UUID:
     entry_id = uuid4()
+    columns, values = "", ""
+    if payment is not None:  # only then, so the helper also works before revision 0008
+        columns, values = ", transaction_id", ", :payment"
     conn.execute(
         text(
-            "INSERT INTO journal_entry (id, description, actor, reverses_entry_id) "
-            "VALUES (:id, 'test entry', :actor, :reverses)"
+            f"INSERT INTO journal_entry (id, description, actor, reverses_entry_id{columns}) "  # noqa: S608
+            f"VALUES (:id, 'test entry', :actor, :reverses{values})"
         ),
-        {"id": entry_id, "actor": actor, "reverses": reverses},
+        {"id": entry_id, "actor": actor, "reverses": reverses, "payment": payment},
     )
     return entry_id
 
@@ -90,11 +99,84 @@ def insert_lines(conn: Connection, entry_id: UUID, lines: list[Line]) -> None:
     conn.execute(text(statement), params)
 
 
-def post(conn: Connection, lines: list[Line], *, reverses: UUID | None = None) -> UUID:
-    entry_id = insert_entry(conn, reverses=reverses)
+def post(
+    conn: Connection,
+    lines: list[Line],
+    *,
+    reverses: UUID | None = None,
+    payment: UUID | None = None,
+) -> UUID:
+    entry_id = insert_entry(conn, reverses=reverses, payment=payment)
     if lines:
         insert_lines(conn, entry_id, lines)
     return entry_id
+
+
+@dataclass(frozen=True)
+class Payment:
+    """A committed or pending ACCEPTED payment, and the lines that would settle it."""
+
+    id: UUID
+    debit_account: UUID
+    credit_account: UUID
+    amount_minor: int
+
+    @property
+    def lines(self) -> list[Line]:
+        return [
+            debit(self.debit_account, self.amount_minor),
+            credit(self.credit_account, self.amount_minor),
+        ]
+
+
+def insert_payment(conn: Connection, **changes: object) -> UUID:
+    """An ACCEPTED payment between two new accounts, unless `changes` says otherwise."""
+    row: dict[str, object] = {
+        "id": uuid4(),
+        "client_id": "tests",
+        "external_ref": f"ref-{uuid4()}",
+        "kind": "PAYMENT",
+        "currency": "INR",
+        "amount_minor": 100,
+        "counterparty_ref": None,
+        "description": "test payment",
+        "actor": "tests",
+    } | changes
+    for side in ("debit_account_id", "credit_account_id"):
+        if side not in row:
+            row[side] = open_account(conn, allow_negative=True)
+    conn.execute(
+        text(
+            "INSERT INTO payment_transaction (id, client_id, external_ref, kind, "
+            "debit_account_id, credit_account_id, currency, amount_minor, counterparty_ref, "
+            "description, actor) VALUES (:id, :client_id, :external_ref, :kind, "
+            ":debit_account_id, :credit_account_id, :currency, :amount_minor, "
+            ":counterparty_ref, :description, :actor)"
+        ),
+        row,
+    )
+    payment_id = row["id"]
+    assert isinstance(payment_id, UUID)
+    return payment_id
+
+
+def new_payment(conn: Connection, amount: int = 100) -> Payment:
+    debit_account = open_account(conn, allow_negative=True)
+    credit_account = open_account(conn, allow_negative=True)
+    payment_id = insert_payment(
+        conn,
+        debit_account_id=debit_account,
+        credit_account_id=credit_account,
+        amount_minor=amount,
+    )
+    return Payment(payment_id, debit_account, credit_account, amount)
+
+
+def set_state(conn: Connection, payment_id: UUID, state: str, error: str | None = None) -> None:
+    conn.execute(
+        text("UPDATE payment_transaction SET state = :state, error_code = :error WHERE id = :id"),
+        {"id": payment_id, "state": state, "error": error},
+    )
 
 
 def funded_wallet(conn: Connection, amount: int) -> tuple[UUID, UUID]:
