@@ -1,27 +1,21 @@
 """Run one delivery process:  python -m veriledger.events relay | posting
 
-Each blocks for at most a second at a time, so Ctrl+C is noticed soon, on Windows
-too. It may arrive in the middle of a message: that attempt stays counted, the
-unfinished transaction rolls back, and the message is reclaimed later.
+The risk worker is a process of its own, `python -m veriledger.risk`, so that nothing
+here ever loads risk code.
 """
 
 import argparse
 import logging
 import os
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from datetime import timedelta
 
 from redis import Redis
-from redis.exceptions import RedisError
 from sqlalchemy import Engine
-from sqlalchemy.exc import SQLAlchemyError
 
-from veriledger.config import load_settings
-from veriledger.db import make_engine
-from veriledger.events import consumer, relay, streams
+from veriledger.events import consumer, loop, relay
 from veriledger.events.posting import POSTING
-from veriledger.ledger.errors import LedgerError
 
 log = logging.getLogger("veriledger.events")
 
@@ -33,7 +27,7 @@ REDRIVE_EVERY_SECONDS = 30.0
 REDRIVE_AFTER = timedelta(seconds=60)
 
 
-def relay_steps(engine: Engine, redis: Redis) -> Callable[[], float]:
+def relay_steps(engine: Engine, redis: Redis) -> loop.Step:
     """A relay pass. It returns how long to pause before the next one."""
     next_redrive = 0.0
 
@@ -50,7 +44,7 @@ def relay_steps(engine: Engine, redis: Redis) -> Callable[[], float]:
     return step
 
 
-def posting_steps(engine: Engine, redis: Redis) -> Callable[[], float]:
+def posting_steps(engine: Engine, redis: Redis) -> loop.Step:
     name = f"posting-{os.getpid()}"
 
     def step() -> float:
@@ -63,32 +57,11 @@ def posting_steps(engine: Engine, redis: Redis) -> Callable[[], float]:
 ROLES = {"relay": relay_steps, "posting": posting_steps}
 
 
-def serve(
-    role: str, step: Callable[[], float], *, sleep: Callable[[float], None] = time.sleep
-) -> None:
-    """Run `step` until Ctrl+C, pausing for as long as it asks between runs."""
-    try:
-        while True:
-            try:
-                pause = step()
-            except (SQLAlchemyError, RedisError, LedgerError):
-                # An outage, not a bad event: unacknowledged messages come back.
-                log.exception("%s pass failed; trying again", role)
-                pause = 1.0
-            sleep(pause)
-    except KeyboardInterrupt:
-        log.info("%s stopped", role)
-
-
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m veriledger.events")
     parser.add_argument("role", choices=ROLES)
     role = parser.parse_args(argv).role
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    settings = load_settings()
-    step = ROLES[role](make_engine(settings.database_url), streams.connect(settings.redis_url))
-    log.info("%s started", role)
-    serve(role, step)
+    loop.run(role, ROLES[role])
 
 
 if __name__ == "__main__":
