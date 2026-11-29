@@ -266,6 +266,28 @@ def test_any_order_of_evaluation_gives_the_same_flags(
     assert results == [{(entry, None) for entry in entries[4:]}] * len(results)
 
 
+def most_loops(node: dict[str, Any]) -> int:
+    """The largest number of times any subquery of a plan ran."""
+    mine = node["Actual Loops"] if node.get("Parent Relationship") == "SubPlan" else 0
+    return max([mine, *(most_loops(child) for child in node.get("Plans", []))])
+
+
+def test_an_evaluation_counts_only_the_windows_that_hold_the_payout(
+    admin_engine: Engine, app_engine: Engine, pair: tuple[UUID, UUID]
+) -> None:
+    """Counting a window for every payout the account ever made would grow with the
+    square of its history, until a busy account met the statement timeout."""
+    entries = seeding.seed(admin_engine, history(pair, 60))  # 2000 seconds apart
+    with app_engine.connect() as conn:
+        params = engine.load_params(conn, RULE)
+        [plan] = conn.execute(
+            text("EXPLAIN (ANALYZE, FORMAT JSON) " + engine.rule_sql(RULE)),
+            engine.bindings(params, entries[30]),
+        ).scalar_one()
+    # Its own window, and the one other that reaches back to it.
+    assert most_loops(plan["Plan"]) == 2
+
+
 # --- commit order: really posted, so that posted_at is when each transaction started --
 
 

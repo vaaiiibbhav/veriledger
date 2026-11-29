@@ -23,8 +23,9 @@ subject AS (
     SELECT * FROM payout WHERE id = CAST(:entry_id AS uuid)
 ),
 -- The payouts whose window holds the subject: those posted from its time up to one
--- window later.
-candidate AS (
+-- window later. MATERIALIZED, or PostgreSQL moves the count condition below this join
+-- and counts a window for every payout the account has ever made.
+candidate AS MATERIALIZED (
     SELECT c.*
       FROM subject s
       JOIN payout c
@@ -42,7 +43,8 @@ bounds AS (
 ),
 -- count(*) over an empty history is 0, where an average would be NULL and no comparison
 -- with it would ever be true. Each candidate is counted afresh, so one evaluation costs
--- candidates times payouts: a window function would make it linear if that ever shows.
+-- candidates times the account's payouts: a window function would make it linear if
+-- that ever shows.
 counted AS (
     SELECT b.*,
            (SELECT count(*) FROM payout x
