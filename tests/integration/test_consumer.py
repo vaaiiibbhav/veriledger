@@ -302,6 +302,30 @@ def test_a_dead_letter_never_changes_a_payment_that_has_posted(
     assert (len(dead_letters(delivery)), pending(delivery)) == (1, 0)
 
 
+@pytest.mark.parametrize("outcome", ["AWAITING_SETTLEMENT", "REJECTED", "FAILED"])
+def test_every_state_change_is_logged_with_who_made_it(
+    app_engine: Engine, delivery: Redis, outcome: str
+) -> None:
+    submitted = submit_funded(app_engine, amount=101 if outcome == "REJECTED" else 40)
+    publish(app_engine, delivery, submitted)
+    failing = replace(POSTING, handle=broken) if outcome == "FAILED" else POSTING
+    while work(app_engine, delivery, failing):
+        pass
+    with app_engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT db_role, actor, before ->> 'state' AS was, after ->> 'state' AS became "
+                "FROM audit_log WHERE table_name = 'payment_transaction' AND row_id = :id "
+                "ORDER BY id"
+            ),
+            {"id": str(submitted.payment_id)},
+        ).all()
+    assert [tuple(row) for row in rows] == [
+        ("veriledger_app", "tests", None, "ACCEPTED"),
+        ("veriledger_app", "system:posting", "ACCEPTED", outcome),
+    ]
+
+
 def leak_a_row_in_an_error(conn: Connection, _: UUID) -> None:
     insert_payment(conn, amount_minor=0, description="MARKER-IN-A-FAILING-ROW")
 
