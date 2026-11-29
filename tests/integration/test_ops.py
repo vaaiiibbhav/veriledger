@@ -59,6 +59,15 @@ def test_a_revoked_key_no_longer_authenticates(
     key_id = token.split("_")[1]
     assert ops.main(["revoke-key", "--key-id", key_id]) == 0
     assert authenticate(app_engine, token) is None
+    with app_engine.connect() as conn:
+        logged = conn.execute(
+            text(
+                "SELECT db_role, actor FROM audit_log "
+                "WHERE table_name = 'api_key' AND row_id = :id AND action = 'UPDATE'"
+            ),
+            {"id": key_id},
+        ).one()
+    assert tuple(logged) == ("veriledger_admin", "ops-cli")
     assert ops.main(["revoke-key", "--key-id", key_id]) == 1  # nothing left to revoke
 
 

@@ -20,6 +20,14 @@ def app_conn(app_test_url: URL) -> Iterator[Connection]:
         engine.dispose()
 
 
+def test_errors_carry_no_bound_values(app_conn: Connection) -> None:
+    """Every engine hides parameters, so values stay out of tracebacks and logs."""
+    with pytest.raises(ProgrammingError) as caught:
+        app_conn.execute(text("SELECT :value FROM no_such_table"), {"value": "MARKER-VALUE"})
+    assert "no_such_table" in str(caught.value)
+    assert "MARKER-VALUE" not in str(caught.value)
+
+
 def test_app_role_is_not_a_superuser(app_conn: Connection) -> None:
     is_super = app_conn.execute(
         text("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")

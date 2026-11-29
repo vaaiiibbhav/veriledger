@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from constraint_cases import MALFORMED_KEYS
 from ledger_sql import constraint_of
 from sqlalchemy import Connection, Engine, text
 from sqlalchemy.exc import IntegrityError, ProgrammingError
@@ -24,18 +25,7 @@ def key_row(**changes: object) -> dict[str, object]:
     return row | changes
 
 
-@pytest.mark.parametrize(
-    ("change", "constraint"),
-    [
-        ({"id": "not-sixteen-hex"}, "ck_api_key_id_format"),
-        ({"client_id": " "}, "ck_api_key_client_id_valid"),
-        ({"client_id": "c" * 256}, "ck_api_key_client_id_valid"),
-        ({"client_id": "system:posting"}, "ck_api_key_client_id_valid"),
-        ({"secret_hash": "the-secret-itself"}, "ck_api_key_secret_hash_format"),
-        ({"scopes": []}, "ck_api_key_scopes_valid"),
-        ({"scopes": ["read", "admin"]}, "ck_api_key_scopes_valid"),
-    ],
-)
+@pytest.mark.parametrize(("change", "constraint"), MALFORMED_KEYS)
 def test_malformed_keys_are_rejected(
     admin_conn: Connection, change: dict[str, object], constraint: str
 ) -> None:

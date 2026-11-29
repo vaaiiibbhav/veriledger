@@ -9,6 +9,7 @@ protection in test_audit_log.py.
 from uuid import UUID, uuid4
 
 import pytest
+from constraint_cases import MALFORMED_KEYS, MALFORMED_PAYMENTS
 from ledger_sql import (
     Payment,
     constraint_of,
@@ -19,6 +20,7 @@ from ledger_sql import (
     open_account,
     post,
     run_checks_now,
+    set_state,
 )
 from sqlalchemy import Connection, Engine, text
 from sqlalchemy.exc import IntegrityError
@@ -116,6 +118,111 @@ def test_without_the_check_a_claim_can_name_two_results(
         ),
         {"key": str(uuid4()), "entry": entry, "payment": accepted.id},
     )
+
+
+@pytest.mark.parametrize(("change", "constraint"), MALFORMED_PAYMENTS)
+def test_without_its_constraint_a_malformed_payment_is_stored(
+    admin_conn: Connection, change: dict[str, object], constraint: str
+) -> None:
+    admin_conn.execute(text(f"ALTER TABLE payment_transaction DROP CONSTRAINT {constraint}"))
+    insert_payment(admin_conn, **change)
+    run_checks_now(admin_conn)
+
+
+def test_without_the_check_a_payment_can_use_one_account_twice(admin_conn: Connection) -> None:
+    admin_conn.execute(
+        text(
+            "ALTER TABLE payment_transaction "
+            "DROP CONSTRAINT ck_payment_transaction_distinct_accounts"
+        )
+    )
+    account = open_account(admin_conn)
+    insert_payment(admin_conn, debit_account_id=account, credit_account_id=account)
+    run_checks_now(admin_conn)
+
+
+def test_without_the_check_a_failed_payment_needs_no_error_code(
+    admin_conn: Connection, accepted: Payment
+) -> None:
+    admin_conn.execute(
+        text(
+            "ALTER TABLE payment_transaction "
+            "DROP CONSTRAINT ck_payment_transaction_error_matches_state"
+        )
+    )
+    set_state(admin_conn, accepted.id, "FAILED")
+    run_checks_now(admin_conn)
+
+
+@pytest.mark.parametrize(("change", "constraint"), MALFORMED_KEYS)
+def test_without_its_constraint_a_malformed_key_is_stored(
+    admin_conn: Connection, change: dict[str, object], constraint: str
+) -> None:
+    row: dict[str, object] = {
+        "id": uuid4().hex[:16],
+        "client_id": "tests",
+        "secret_hash": "a" * 64,
+        "scopes": ["read"],
+    } | change
+    admin_conn.execute(text(f"ALTER TABLE api_key DROP CONSTRAINT {constraint}"))
+    admin_conn.execute(
+        text(
+            "INSERT INTO api_key (id, client_id, secret_hash, scopes) "
+            "VALUES (:id, :client_id, :secret_hash, :scopes)"
+        ),
+        row,
+    )
+
+
+def test_without_the_check_an_unknown_topic_is_queued(admin_conn: Connection) -> None:
+    admin_conn.execute(
+        text("ALTER TABLE outbox_events DROP CONSTRAINT ck_outbox_events_topic_known")
+    )
+    admin_conn.execute(
+        text("INSERT INTO outbox_events (topic, aggregate_id) VALUES ('made.up', :id)"),
+        {"id": uuid4()},
+    )
+
+
+def test_without_the_key_a_claim_can_name_a_missing_payment(admin_conn: Connection) -> None:
+    admin_conn.execute(
+        text(
+            "ALTER TABLE idempotency_key "
+            "DROP CONSTRAINT fk_idempotency_key_payment_id_payment_transaction"
+        )
+    )
+    admin_conn.execute(
+        text(
+            "INSERT INTO idempotency_key (client_id, key, request_fingerprint, payment_id) "
+            "VALUES ('tests', :key, repeat('a', 64), :payment)"
+        ),
+        {"key": str(uuid4()), "payment": uuid4()},
+    )
+    run_checks_now(admin_conn)
+
+
+def post_for_a_missing_payment(conn: Connection) -> None:
+    a, b = open_account(conn, allow_negative=True), open_account(conn, allow_negative=True)
+    post(conn, [debit(a, 1), credit(b, 1)], payment=uuid4())
+    run_checks_now(conn)
+
+
+def test_without_the_key_and_the_line_check_an_entry_can_name_a_missing_payment(
+    admin_conn: Connection,
+) -> None:
+    """Two layers refuse this: the foreign key, and the agreement check on the lines."""
+    admin_conn.execute(
+        text(
+            "ALTER TABLE journal_entry "
+            "DROP CONSTRAINT fk_journal_entry_transaction_id_payment_transaction"
+        )
+    )
+    with pytest.raises(IntegrityError) as caught, admin_conn.begin_nested():
+        post_for_a_missing_payment(admin_conn)
+    assert constraint_of(caught.value) == "payment_entry_agreement"
+    admin_conn.execute(text("SET CONSTRAINTS ALL DEFERRED"))
+    admin_conn.execute(text("DROP TRIGGER journal_line_agreement ON journal_line"))
+    post_for_a_missing_payment(admin_conn)
 
 
 @pytest.mark.parametrize(

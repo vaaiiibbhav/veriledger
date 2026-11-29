@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from constraint_cases import MALFORMED_PAYMENTS
 from ledger_sql import (
     Line,
     Payment,
@@ -283,21 +284,7 @@ def test_a_reversal_may_name_the_same_payment(app_engine: Engine, accepted: Paym
 # --- declared constraints ------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("change", "constraint"),
-    [
-        ({"amount_minor": 0}, "ck_payment_transaction_amount_positive"),
-        ({"kind": "PAYOUT"}, "ck_payment_transaction_payout_counterparty"),
-        ({"client_id": " "}, "ck_payment_transaction_client_id_valid"),
-        ({"external_ref": ""}, "ck_payment_transaction_external_ref_valid"),
-        ({"external_ref": "x" * 256}, "ck_payment_transaction_external_ref_valid"),
-        ({"counterparty_ref": " "}, "ck_payment_transaction_counterparty_ref_valid"),
-        ({"description": "d" * 1001}, "ck_payment_transaction_description_valid"),
-        ({"actor": " "}, "ck_payment_transaction_actor_not_blank"),
-        ({"currency": "USD"}, "fk_payment_transaction_debit_account_id_account"),
-        ({"credit_account_id": uuid4()}, "fk_payment_transaction_credit_account_id_account"),
-    ],
-)
+@pytest.mark.parametrize(("change", "constraint"), MALFORMED_PAYMENTS)
 def test_malformed_payments_are_rejected(
     app_engine: Engine, change: dict[str, object], constraint: str
 ) -> None:
