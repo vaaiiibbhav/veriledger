@@ -3,6 +3,7 @@
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -19,7 +20,7 @@ from delivery_helpers import (
     wait_until_unlocked,
     work,
 )
-from ledger_sql import inr, insert_payment, wait_for
+from ledger_sql import inr, insert_payment
 from redis import Redis
 from sqlalchemy import URL, Connection, Engine, make_url, text
 from sqlalchemy.exc import OperationalError
@@ -163,43 +164,115 @@ def post_slowly(inside: threading.Event, release: threading.Event) -> consumer.S
     return replace(POSTING, handle=slow)
 
 
-def someone_waits_for_a_lock(admin_engine: Engine) -> bool:
-    query = text(
-        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
-        "WHERE datname = current_database() AND wait_event_type = 'Lock')"
+def take(
+    engine: Engine,
+    redis: Redis,
+    name: str,
+    subscription: consumer.Subscription = POSTING,
+    *,
+    reclaim_idle_ms: int = 60_000,  # by default, only new messages
+    batch: int = 1,
+) -> int:
+    return consumer.consume_once(
+        engine,
+        redis,
+        subscription,
+        consumer=name,
+        block_ms=100,
+        reclaim_idle_ms=reclaim_idle_ms,
+        batch=batch,
     )
-    with admin_engine.connect() as conn:
-        return bool(conn.execute(query).scalar_one())
 
 
 def test_two_workers_on_one_event_post_it_once(
-    app_engine: Engine, admin_engine: Engine, delivery: Redis, queued: Submitted
+    app_engine: Engine, delivery: Redis, queued: Submitted
 ) -> None:
     publish(app_engine, delivery, queued)  # a duplicate for the second worker
     inside, release = threading.Event(), threading.Event()
-
-    def run(name: str, subscription: consumer.Subscription) -> int:
-        return consumer.consume_once(
-            app_engine,
-            delivery,
-            subscription,
-            consumer=name,
-            block_ms=100,
-            reclaim_idle_ms=60_000,  # neither takes the other's message
-            batch=1,
-        )
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        first = pool.submit(run, "worker-1", post_slowly(inside, release))
+    slowly = post_slowly(inside, release)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(take, app_engine, delivery, "worker-1", slowly)
         try:
             assert inside.wait(10)
-            second = pool.submit(run, "worker-2", POSTING)
-            assert wait_for(lambda: someone_waits_for_a_lock(admin_engine))
+            assert take(app_engine, delivery, "worker-2") == 1  # returns at once
+            assert pending(delivery) == 2  # and leaves its message unacknowledged
         finally:
             release.set()
-        assert (first.result(timeout=20), second.result(timeout=20)) == (1, 1)
+        assert first.result(timeout=20) == 1
+    work(app_engine, delivery)  # the duplicate comes back and finds nothing to do
     assert_posted_once(app_engine, queued)
     assert (pending(delivery), event_of(app_engine, queued.payment_id).attempts) == (0, 1)
+
+
+def set_attempts(engine: Engine, payment_id: UUID, count: int) -> None:
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE outbox_events SET attempts = :count WHERE aggregate_id = :id"),
+            {"count": count, "id": payment_id},
+        )
+
+
+def meet_the_last_attempt_in_its_gap(
+    engine: Engine,
+    redis: Redis,
+    queued: Submitted,
+    monkeypatch: pytest.MonkeyPatch,
+    duplicate: str,
+) -> None:
+    """Worker 1 has counted the last attempt and has not yet locked the event. Worker 2
+    now gets another message for the same event."""
+    set_attempts(engine, queued.payment_id, consumer.MAX_ATTEMPTS - 1)
+    publish(engine, redis, queued)  # the second message
+    if duplicate == "left pending":  # delivered earlier to a worker that went away
+        redis.xreadgroup("cg:posting", "gone", {STREAM: ">"}, count=1)
+    inside, release = threading.Event(), threading.Event()
+    handle = consumer._handle
+
+    def pause_first(*args: Any) -> None:
+        if not inside.is_set():
+            inside.set()
+            assert release.wait(10)
+        handle(*args)
+
+    monkeypatch.setattr(consumer, "_handle", pause_first)
+    idle = 0 if duplicate == "left pending" else 60_000  # 0 reclaims every pending one
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(take, engine, redis, "worker-1")
+        try:
+            assert inside.wait(10)
+            take(engine, redis, "worker-2", reclaim_idle_ms=idle, batch=10)
+        finally:
+            release.set()
+        first.result(timeout=20)
+
+
+@pytest.mark.parametrize("duplicate", ["new", "left pending"])
+def test_a_duplicate_cannot_cut_off_an_attempt_that_is_under_way(
+    app_engine: Engine,
+    delivery: Redis,
+    queued: Submitted,
+    monkeypatch: pytest.MonkeyPatch,
+    duplicate: str,
+) -> None:
+    meet_the_last_attempt_in_its_gap(app_engine, delivery, queued, monkeypatch, duplicate)
+    assert dead_letters(delivery) == []
+    assert_posted_once(app_engine, queued)
+    work(app_engine, delivery)
+    assert pending(delivery) == 0
+
+
+@pytest.mark.parametrize("duplicate", ["new", "left pending"])
+def test_without_the_event_lock_a_duplicate_fails_a_payment_that_would_have_posted(
+    app_engine: Engine,
+    delivery: Redis,
+    queued: Submitted,
+    monkeypatch: pytest.MonkeyPatch,
+    duplicate: str,
+) -> None:
+    monkeypatch.setattr(consumer, "TAKE_EVENT", text("SELECT CAST(:id AS bigint) > 0"))
+    meet_the_last_attempt_in_its_gap(app_engine, delivery, queued, monkeypatch, duplicate)
+    assert state_of(app_engine, queued.payment_id) == ("FAILED", "PROCESSING_FAILED")
+    assert len(dead_letters(delivery)) == 1
 
 
 def test_a_worker_that_dies_before_acking_leaves_one_posting(
@@ -272,34 +345,6 @@ def test_a_handler_that_kills_its_process_also_reaches_the_limit(
     assert calls == []  # dead-lettered without running the handler again
     [letter] = dead_letters(delivery)
     assert "did not finish" in letter["error"]
-    assert state_of(app_engine, queued.payment_id) == ("FAILED", "PROCESSING_FAILED")
-    assert pending(delivery) == 0
-
-
-def test_a_new_duplicate_cannot_cut_off_an_attempt_that_may_be_running(
-    app_engine: Engine, delivery: Redis, queued: Submitted
-) -> None:
-    """Another worker has counted the last attempt and not yet locked the event."""
-    with app_engine.begin() as conn:
-        conn.execute(
-            text("UPDATE outbox_events SET attempts = :count WHERE aggregate_id = :id"),
-            {"count": consumer.MAX_ATTEMPTS, "id": queued.payment_id},
-        )
-    taken = consumer.consume_once(
-        app_engine,
-        delivery,
-        POSTING,
-        consumer="worker-2",
-        block_ms=100,
-        reclaim_idle_ms=60_000,  # reads the duplicate as a new message
-    )
-    assert taken == 1
-    assert dead_letters(delivery) == []
-    assert state_of(app_engine, queued.payment_id) == ("ACCEPTED", None)
-    assert pending(delivery) == 1
-
-    work(app_engine, delivery)  # nobody finished it, so the reclaimed message ends it
-    assert len(dead_letters(delivery)) == 1
     assert state_of(app_engine, queued.payment_id) == ("FAILED", "PROCESSING_FAILED")
     assert pending(delivery) == 0
 
@@ -385,18 +430,75 @@ def test_without_enough_funds_the_payment_is_rejected_at_once(
     assert (pending(delivery), dead_letters(delivery)) == (0, [])
 
 
-@pytest.mark.parametrize(
-    "fields",
-    [{"event_id": "999999999"}, {"event_id": "not-a-number"}, {"event_id": "-1"}, {"x": "1"}],
-    ids=["unknown id", "not a number", "negative", "no id"],
-)
+HOSTILE: dict[str, dict[Any, Any]] = {
+    "unknown id": {"event_id": "999999999"},
+    "not a number": {"event_id": "not-a-number"},
+    "negative": {"event_id": "-1"},
+    "no id": {"x": "1"},
+    "past bigint": {"event_id": "9" * 19},
+    "thousands of digits": {"event_id": "9" * 5000},  # int() itself refuses this
+    "id that is not utf-8": {"event_id": b"\xff\xfe"},
+    "field that is not utf-8": {b"\xff\xfe": b"1"},
+}
+
+
+@pytest.mark.parametrize("fields", HOSTILE.values(), ids=HOSTILE.keys())
 def test_a_message_that_names_no_event_is_dropped(
-    app_engine: Engine, delivery: Redis, fields: dict[str, str]
+    app_engine: Engine, delivery: Redis, fields: dict[Any, Any]
 ) -> None:
+    submitted = submit_funded(app_engine)
     streams.ensure_group(delivery, Topic.TXN_ACCEPTED)
-    delivery.xadd(STREAM, fields)  # type: ignore[arg-type]
-    assert work(app_engine, delivery) == 1
+    delivery.xadd(STREAM, fields)
+    publish(app_engine, delivery, submitted)  # an honest message behind it
+    assert work(app_engine, delivery) == 2
+    assert_posted_once(app_engine, submitted)
     assert (pending(delivery), sent(delivery), dead_letters(delivery)) == (0, [], [])
+
+
+def test_a_worker_that_dies_after_sending_a_dead_letter_loses_nothing(
+    app_engine: Engine,
+    delivery: Redis,
+    queued: Submitted,
+    app_test_url: URL,
+    redis_test_url: str,
+) -> None:
+    """The dead letter is sent before the commit that records it. A crash in between
+    repeats it later. Sent after the commit, it could be lost."""
+    set_attempts(app_engine, queued.payment_id, consumer.MAX_ATTEMPTS - 1)
+    crash("worker-after-dead-letter", app_test_url, redis_test_url)
+    wait_until_unlocked(app_engine, event_of(app_engine, queued.payment_id).id)
+    assert len(dead_letters(delivery)) == 1
+    assert event_of(app_engine, queued.payment_id).dead_lettered_at is None
+    assert state_of(app_engine, queued.payment_id) == ("ACCEPTED", None)
+
+    work(app_engine, delivery)
+
+    assert len(dead_letters(delivery)) == 2
+    assert event_of(app_engine, queued.payment_id).dead_lettered_at is not None
+    assert state_of(app_engine, queued.payment_id) == ("FAILED", "PROCESSING_FAILED")
+
+
+def test_a_rejection_does_nothing_if_the_event_was_closed_meanwhile(
+    app_engine: Engine, delivery: Redis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rejection is recorded in a second transaction. Here the event is closed
+    between the two, at the point where the consumer logs the rejection."""
+    submitted = submit_funded(app_engine, amount=101, balance=100)
+    publish(app_engine, delivery, submitted)
+    log_info = consumer.log.info
+
+    def close_then_log(message: str, *args: object) -> None:
+        if "was rejected" in message:
+            with app_engine.begin() as conn:
+                conn.execute(
+                    text("UPDATE outbox_events SET processed_at = now() WHERE aggregate_id = :id"),
+                    {"id": submitted.payment_id},
+                )
+        log_info(message, *args)
+
+    monkeypatch.setattr(consumer.log, "info", close_then_log)
+    work(app_engine, delivery)
+    assert state_of(app_engine, submitted.payment_id) == ("ACCEPTED", None)
 
 
 def test_a_message_on_the_wrong_stream_is_dropped(app_engine: Engine, delivery: Redis) -> None:

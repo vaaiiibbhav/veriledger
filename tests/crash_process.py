@@ -21,6 +21,10 @@ def die(*_args: Any, **_kwargs: Any) -> None:
     os._exit(CRASHED)
 
 
+def fail(*_args: Any) -> None:
+    raise RuntimeError("the handler is broken")
+
+
 def main(point: str) -> None:
     engine = make_engine(require_database_url("VERILEDGER_DATABASE_URL"))
     redis = streams.connect(require_env("VERILEDGER_REDIS_URL"))
@@ -39,6 +43,15 @@ def main(point: str) -> None:
         consumer._ack = die
     elif point == "worker-in-handler":
         subscription = replace(POSTING, handle=die)
+    elif point == "worker-after-dead-letter":  # sent, but the commit never happens
+        subscription = replace(POSTING, handle=fail)
+        real_send = redis.xadd
+
+        def send_dead_letter_then_die(*args: Any, **kwargs: Any) -> None:
+            real_send(*args, **kwargs)
+            die()
+
+        redis.xadd = send_dead_letter_then_die  # type: ignore[method-assign,assignment]
     else:
         raise SystemExit(f"unknown crash point {point!r}")
     consumer.consume_once(

@@ -25,6 +25,9 @@ def connect(url: str) -> Redis:
     return Redis.from_url(
         url,
         decode_responses=True,
+        # Anyone who can write to Redis can send bytes that are not text. Replaced,
+        # they make a message that names no event; refused, they would stop the reader.
+        encoding_errors="replace",
         socket_timeout=5,
         socket_connect_timeout=2,
         retry=Retry(NoBackoff(), 0),
@@ -45,19 +48,18 @@ def event_id_of(fields: dict[str, str]) -> int | None:
     """The outbox id a message names. Messages are untrusted: anything but a plausible
     id is None."""
     value = fields.get("event_id", "")
-    if value.isascii() and value.isdigit() and int(value) <= _LARGEST_ID:
-        return int(value)
+    # The length first: int() itself raises on a few thousand digits.
+    if len(value) <= len(str(_LARGEST_ID)) and value.isascii() and value.isdigit():
+        number = int(value)
+        return number if number <= _LARGEST_ID else None
     return None
 
 
-def waiting_events(redis: Redis, topic: Topic, *, limit: int) -> list[int] | None:
-    """The events with a message still waiting for the topic's group, or None if more
-    than `limit` messages wait."""
-    ensure_group(redis, topic)
-    stream = stream_of(topic)
-    groups: Any = redis.xinfo_groups(stream)  # redis-py's own types are too wide
-    [last] = [g["last-delivered-id"] for g in groups if g["name"] == GROUPS[topic]]
-    waiting: Any = redis.xrange(stream, min=f"({last}", count=limit + 1)
-    if len(waiting) > limit:
+def events_on_stream(redis: Redis, topic: Topic, *, limit: int) -> list[int] | None:
+    """The events that still have a message on the topic's stream, waiting or pending,
+    or None if it holds more than `limit` messages. Consumers delete a message once
+    they are done with it."""
+    entries: Any = redis.xrange(stream_of(topic), count=limit + 1)
+    if len(entries) > limit:
         return None
-    return [event for _, fields in waiting if (event := event_id_of(fields)) is not None]
+    return [event for _, fields in entries if (event := event_id_of(fields)) is not None]

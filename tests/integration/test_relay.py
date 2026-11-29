@@ -21,7 +21,9 @@ from redis import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import URL, Engine, text
 
+from veriledger.events import __main__ as worker_main
 from veriledger.events import relay, streams
+from veriledger.events.models import Topic
 
 NOW = timedelta(0)  # any published event counts as old enough to publish again
 
@@ -188,6 +190,59 @@ def test_a_backlog_too_long_to_list_postpones_republishing(
         submit_funded(app_engine)
     relay.publish_pending(app_engine, delivery, batch=1000)
     assert relay.republish_lost(app_engine, delivery, older_than=NOW) == 0
+
+
+def deliver_without_acknowledging(redis: Redis) -> None:
+    streams.ensure_group(redis, Topic.TXN_ACCEPTED)
+    redis.xreadgroup("cg:posting", "gone", {"vl:txn.accepted": ">"}, count=1000)
+
+
+def test_a_delivered_but_unacknowledged_message_is_not_sent_again(
+    app_engine: Engine, delivery: Redis
+) -> None:
+    """It is not lost: it stays pending until a consumer reclaims it. A second copy
+    would use up an attempt without waiting for the reclaim delay."""
+    _, event_id = only_the_payment_event(app_engine, delivery)
+    deliver_without_acknowledging(delivery)
+    for _ in range(3):
+        assert relay.republish_lost(app_engine, delivery, older_than=NOW) == 0
+    assert published_ids(delivery).count(event_id) == 1
+
+
+def test_a_pending_message_that_was_trimmed_away_is_sent_again(
+    app_engine: Engine, delivery: Redis
+) -> None:
+    submitted, event_id = only_the_payment_event(app_engine, delivery)
+    deliver_without_acknowledging(delivery)
+    delivery.xtrim("vl:txn.accepted", maxlen=0, approximate=False)
+    assert relay.republish_lost(app_engine, delivery, older_than=NOW) == 1
+    assert published_ids(delivery) == [event_id]
+    while work(app_engine, delivery):
+        pass
+    assert_posted_once(app_engine, submitted)
+
+
+@pytest.mark.parametrize(
+    "value", ["9" * 5000, b"\xff\xfe"], ids=["thousands of digits", "not utf-8"]
+)
+def test_a_hostile_message_does_not_stop_the_relay(
+    app_engine: Engine, delivery: Redis, value: str | bytes
+) -> None:
+    only_the_payment_event(app_engine, delivery)
+    delivery.xadd("vl:risk.evaluate", {"event_id": value})
+    delivery.delete("vl:txn.accepted")
+    assert relay.republish_lost(app_engine, delivery, older_than=NOW) == 1
+
+
+def test_the_relay_process_sends_lost_events_again(
+    app_engine: Engine, delivery: Redis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`republish_lost` only helps if the running relay calls it."""
+    _, event_id = only_the_payment_event(app_engine, delivery)
+    delivery.flushdb()
+    monkeypatch.setattr(worker_main, "REDRIVE_AFTER", NOW)
+    worker_main.relay_steps(app_engine, delivery)()
+    assert published_ids(delivery).count(event_id) == 1
 
 
 def test_a_recently_published_event_is_left_alone(app_engine: Engine, delivery: Redis) -> None:

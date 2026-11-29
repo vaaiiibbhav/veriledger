@@ -1,7 +1,8 @@
 """Run one delivery process:  python -m veriledger.events relay | posting
 
-Each blocks for at most a second at a time, so Ctrl+C stops it between messages, on
-Windows too.
+Each blocks for at most a second at a time, so Ctrl+C is noticed soon, on Windows
+too. It may arrive in the middle of a message: that attempt stays counted, the
+unfinished transaction rolls back, and the message is reclaimed later.
 """
 
 import argparse
@@ -62,14 +63,10 @@ def posting_steps(engine: Engine, redis: Redis) -> Callable[[], float]:
 ROLES = {"relay": relay_steps, "posting": posting_steps}
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="python -m veriledger.events")
-    parser.add_argument("role", choices=ROLES)
-    role = parser.parse_args(argv).role
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    settings = load_settings()
-    step = ROLES[role](make_engine(settings.database_url), streams.connect(settings.redis_url))
-    log.info("%s started", role)
+def serve(
+    role: str, step: Callable[[], float], *, sleep: Callable[[float], None] = time.sleep
+) -> None:
+    """Run `step` until Ctrl+C, pausing for as long as it asks between runs."""
     try:
         while True:
             try:
@@ -78,9 +75,20 @@ def main(argv: Sequence[str] | None = None) -> None:
                 # An outage, not a bad event: unacknowledged messages come back.
                 log.exception("%s pass failed; trying again", role)
                 pause = 1.0
-            time.sleep(pause)
+            sleep(pause)
     except KeyboardInterrupt:
         log.info("%s stopped", role)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="python -m veriledger.events")
+    parser.add_argument("role", choices=ROLES)
+    role = parser.parse_args(argv).role
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    settings = load_settings()
+    step = ROLES[role](make_engine(settings.database_url), streams.connect(settings.redis_url))
+    log.info("%s started", role)
+    serve(role, step)
 
 
 if __name__ == "__main__":

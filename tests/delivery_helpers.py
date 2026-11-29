@@ -118,7 +118,8 @@ def crash(point: str, database_url: URL, redis_url: str) -> None:
 
 
 def wait_until_unlocked(engine: Engine, event_id: int) -> None:
-    """After a crash the server needs a moment to notice and release the row lock."""
+    """After a crash the server needs a moment to notice and release the dead session's
+    locks: the row lock, and the lock on the event."""
 
     def unlocked() -> bool:
         try:
@@ -127,8 +128,12 @@ def wait_until_unlocked(engine: Engine, event_id: int) -> None:
                     text("SELECT 1 FROM outbox_events WHERE id = :id FOR UPDATE NOWAIT"),
                     {"id": event_id},
                 )
+                # Released again when this transaction ends.
+                free: bool = conn.execute(
+                    text("SELECT pg_try_advisory_xact_lock(:id)"), {"id": event_id}
+                ).scalar_one()
         except OperationalError:
             return False
-        return True
+        return free
 
     assert wait_for(unlocked)
