@@ -44,6 +44,30 @@ def submit_funded(engine: Engine, *, amount: int = 40, balance: int = 100) -> Su
     return Submitted(result.payment_id, wallet, sink)
 
 
+def submit_payout(
+    engine: Engine, wallet: UUID, sink: UUID, *, amount: int = 40, counterparty: str = "cp-1"
+) -> UUID:
+    request = PaymentRequest(
+        f"ref-{uuid4()}",
+        PaymentKind.PAYOUT,
+        wallet,
+        sink,
+        inr(amount),
+        counterparty,
+        "delivery test",
+    )
+    result = submit_payment(
+        engine, client_id="tests", idempotency_key=str(uuid4()), actor="tests", request=request
+    )
+    return result.payment_id
+
+
+def drain(engine: Engine, redis: Redis, subscription: consumer.Subscription) -> None:
+    """Work until nothing is left, retries included."""
+    while work(engine, redis, subscription):
+        pass
+
+
 def state_of(engine: Engine, payment_id: UUID) -> tuple[str, str | None]:
     with engine.connect() as conn:
         row = conn.execute(

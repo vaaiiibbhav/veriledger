@@ -118,7 +118,7 @@ def test_in_the_package_only_the_operator_cli_names_the_admin_login() -> None:
 
 def test_the_api_and_the_workers_never_import_the_operator_cli() -> None:
     code = (
-        "import sys, veriledger.app, veriledger.events.__main__; "
+        "import sys, veriledger.app, veriledger.events.__main__, veriledger.risk.__main__; "
         "print('veriledger.ops' in sys.modules)"
     )
     finished = subprocess.run(  # noqa: S603  (this interpreter, a literal program)
