@@ -283,7 +283,8 @@ def test_a_key_does_only_what_its_scopes_allow(
     assert client.get(url, headers=reader).status_code == 200
 
 
-def test_authentication_comes_before_validation(client: TestClient) -> None:
+def test_authentication_comes_before_field_validation(client: TestClient) -> None:
+    """A body that is not JSON at all is refused before the key is looked at."""
     response = client.post("/v1/transactions", json={"nonsense": True})
     assert_problem(response, 401, "UNAUTHENTICATED")
 

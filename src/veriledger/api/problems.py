@@ -90,7 +90,8 @@ def install(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     def invalid_request(_: Request, error: RequestValidationError) -> JSONResponse:
-        # The location and the rule, never the value that broke it. Besides leaking it,
+        # The location and the rule, not the value that broke it (a parser's message
+        # may quote the one character it stopped at). Besides leaking the value,
         # echoing a lone surrogate would make the error response itself fail.
         invalid: list[dict[str, object]] = [
             {

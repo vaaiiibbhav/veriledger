@@ -25,16 +25,18 @@ Two facts about Redis in this stack, observed on `redis:8.10.3` before this deci
 - In one transaction: claim unpublished rows `FOR UPDATE SKIP LOCKED`, `XADD` each, set `published_at`, commit. A crash in between publishes again, so delivery is at least once.
 - A message carries the event id and nothing else. Consumers load everything from Postgres. An unknown id is logged and dropped.
 - Streams have no length cap.
-- **Re-drive:** an event is published again only if it is neither processed nor dead-lettered, was published longer ago than a set interval, and has no message still waiting for its consumer group. This recovers lost or trimmed messages without republishing a slow consumer's backlog, and a steady backlog of newer events does not hold a lost one back. With more than 10,000 messages waiting, the topic is left alone until the consumer catches up. A missing stream or group is recreated first.
+- **Re-drive:** an event is published again only if it is neither processed nor dead-lettered, was published longer ago than a set interval, and has no message on its stream. A message that waits to be delivered, or is pending until it is reclaimed, is not lost, and a copy of it would use up an attempt early. Lost and trimmed messages are no longer on the stream, however much other traffic is. A stream over 10,000 messages is left alone until it is shorter. A consumer that finds its stream or group missing creates it from the beginning, so nothing sent meanwhile is skipped.
 - No ordering is promised, and no consumer may need it.
 
 ### Consumers
-One consumer group per stream. For each delivery:
+One consumer group per stream. For each delivery, the worker first takes a session-level advisory lock on the event id and keeps it until it is done with the message. A worker that cannot take it leaves its message unacked. A worker that dies loses its session, and the lock with it. Then:
 1. Count the attempt in its own committed transaction. If the event is already processed or dead-lettered, ack.
 2. In a second transaction, lock the event row, check again that it is open, run the handler and set `processed_at`.
 3. `XACK` and `XDEL`, only after that commit.
 
-An unacked message is reclaimed with `XAUTOCLAIM`. An event is dead-lettered when its fifth attempt fails, or, without running the handler again, when the count passes five because earlier handlers never finished. Only a reclaimed message may do the second: a newly read duplicate could arrive between another worker counting the fifth attempt and locking the event, so it is left unacked and looked at again after the reclaim delay. The dead letter goes to `vl:dlq` before the commit that records it, so a crash can duplicate the entry in Redis but not lose it. Only a dead-lettered `txn.accepted` event changes a payment (to `FAILED`).
+The advisory lock is needed because steps 1 and 2 are separate transactions. Without it, another message for the same event could count a sixth attempt between them and dead-letter a payment that was about to post.
+
+An unacked message is reclaimed with `XAUTOCLAIM`. An event is dead-lettered when its fifth attempt fails, or, without running the handler again, when the count passes five because earlier handlers never finished. The dead letter goes to `vl:dlq` before the commit that records it, so a crash of the worker can duplicate the entry but not skip it. Redis is not durable and can still lose the stream; the outbox row, with `last_error`, is the record. Only a dead-lettered `txn.accepted` event changes a payment (to `FAILED`).
 
 A business rejection, such as insufficient funds, is an outcome and not a failure. The posting rolls back, and a second transaction records `REJECTED` with the error code and closes the event.
 

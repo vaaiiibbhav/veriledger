@@ -23,11 +23,13 @@ These hold for any SQL the application role sends, not only through the services
 | Every new payment and entry queues one event in the same transaction | triggers; the app cannot add or remove events |
 | Changes to accounts, entries, payments and API keys are logged with the database login, and the log cannot be changed | triggers and privileges |
 | Entries, lines, idempotency claims, payments and the audit log are never deleted or truncated | privileges and triggers |
-| Ids, timestamps and transaction ids are set by the server, never by the application | column-level grants |
+| The server alone sets transaction ids, account, line, event and audit ids, and creation and posting times | column-level grants |
 
 How the ledger is enforced, and what it does **not** protect against, is in [ADR-0003](docs/adr/0003-ledger-enforcement.md). The audit log's actor field is a claim the database records but cannot verify ([ADR-0005](docs/adr/0005-authentication-and-audit.md)).
 
-Each database protection has a test that removes it and shows the bad write succeeding. The one exception is the order in which the ledger check locks accounts, which no test can force (see ADR-0003).
+The application chooses entry and payment ids (random UUIDs) and writes the outbox's delivery columns, including their times.
+
+Each guarantee above has a test that removes its protection and shows the bad write succeeding. Where the protection is a column grant, a test holds the app role's privileges exactly instead. Every constraint and trigger that M2 adds has such a removal test too. The one exception is the order in which the ledger check locks accounts, which no test can force (see ADR-0003).
 
 ## How a payment flows
 
@@ -37,7 +39,9 @@ relay                  -> sends the event id to a Redis stream
 posting worker         -> journal entry + AWAITING_SETTLEMENT, in one transaction
 ```
 
-Delivery is at least once and posting happens once in effect. A message carries only an event id, and PostgreSQL holds the record of unfinished work, so losing Redis costs a delay, not data. A failing event is tried five times, then dead-lettered to `vl:dlq` and the payment marked `FAILED`. A payment without enough funds is marked `REJECTED` at once. The design and its limits are in [ADR-0004](docs/adr/0004-event-delivery.md).
+Delivery is at least once and posting happens once in effect. A message carries only an event id, and PostgreSQL holds the record of unfinished work, so losing Redis costs a delay, not the work. An event gets at most five attempts, counting any that crashed, and is then dead-lettered to `vl:dlq` and the payment marked `FAILED`. A payment without enough funds is marked `REJECTED` at once. The design and its limits are in [ADR-0004](docs/adr/0004-event-delivery.md).
+
+Until the risk worker arrives in M2b, nothing reads `vl:risk.evaluate`. That stream and the `veriledger_outbox_unprocessed` gauge grow with every posting, and once the stream passes 10,000 messages, events lost from it are no longer sent again.
 
 Payments are not ordered: one that spends money sent by another may be rejected if it is posted first. Wait until the funding payment has posted.
 
@@ -154,6 +158,11 @@ Tests rebuild the `veriledger_test` database from nothing on every run, and use 
 | `veriledger_app` | API and workers, the operator CLI's account command | only what each migration grants. Not a superuser, owns nothing, cannot run DDL or disable triggers. Its sessions have lock, statement and idle timeouts |
 
 The init script in `docker/postgres/initdb/` runs only when the data volume is empty. `docker compose down -v` resets it, deleting all local data.
+
+## Known gaps
+
+- **Balances can overflow.** Amounts and balances are 64-bit integers, and the API accepts any amount in that range. Very large payments can push an account that allows negative balances past it. Reading that account's balance then answers 500 until offsetting entries are posted ([ADR-0003](docs/adr/0003-ledger-enforcement.md)).
+- **A reversal may name any payment.** Only original entries are checked against the payment they name. Nothing in the API posts reversals.
 
 ## Not measured
 

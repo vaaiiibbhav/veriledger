@@ -25,7 +25,7 @@ M2 adds the first API that can move money. [ADR-0001](0001-postgres-truth-no-llm
 - Append-only in both layers, like the journal. The app role may only read it.
 
 ### Timeouts
-Set for the app role in each database by a migration: `lock_timeout` 5 s, `statement_timeout` 10 s, `idle_in_transaction_session_timeout` 15 s. These are starting values and are not tuned. They are session defaults, not a security boundary: a session may change its own settings.
+Set for the app role in each database by a migration: `lock_timeout` 5 s, `statement_timeout` 10 s, `idle_in_transaction_session_timeout` 15 s. These are starting values and are not tuned. They are defaults, not a security boundary. A session may change its own settings, and the app role may change its own defaults for every later session (`ALTER ROLE ... IN DATABASE ... SET`). It can switch the timeouts off that way. It can also set `default_transaction_isolation` to `serializable`: the ledger refuses postings at that level, so queued payments would then use their attempts and end as `FAILED`.
 
 ## Options considered
 
