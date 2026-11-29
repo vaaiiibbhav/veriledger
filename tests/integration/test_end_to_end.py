@@ -32,6 +32,7 @@ def stack(delivery: Redis, app_test_url: URL, redis_test_url: str, tmp_path: Pat
         "VERILEDGER_DATABASE_URL": app_test_url.render_as_string(hide_password=False),
         "VERILEDGER_REDIS_URL": redis_test_url,
     }
+    env.pop("VERILEDGER_MIGRATIONS_DATABASE_URL", None)  # the running system gets no admin login
     commands = {
         "api": [
             "-m",

@@ -45,6 +45,30 @@ def test_a_new_row_queues_exactly_one_event(app_engine: Engine, kind: str, topic
     assert tuple(event) == (topic, None, 0, 0, None, None)
 
 
+def test_an_event_holds_a_topic_ids_and_delivery_state_and_no_payload(app_engine: Engine) -> None:
+    """A consumer reads the facts from the tables that own them, so those tables can
+    change without breaking events that are already queued."""
+    with app_engine.connect() as conn:
+        columns = set(
+            conn.execute(
+                text(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND table_name = 'outbox_events'"
+                )
+            ).scalars()
+        )
+    identity = {"id", "topic", "aggregate_id", "created_at"}
+    delivery_state = {
+        "published_at",
+        "publish_count",
+        "attempts",
+        "processed_at",
+        "dead_lettered_at",
+        "last_error",
+    }
+    assert columns == identity | delivery_state
+
+
 def test_a_reversal_queues_its_own_event(app_engine: Engine) -> None:
     with app_engine.begin() as conn:
         a, b = open_account(conn, allow_negative=True), open_account(conn, allow_negative=True)

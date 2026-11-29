@@ -3,6 +3,7 @@
 import hashlib
 import subprocess
 import sys
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
@@ -103,6 +104,16 @@ def test_an_account_is_created_with_the_app_role_and_logged(
     assert tuple(logged) == ("veriledger_app", "ops-cli")
     assert ops.main(command) == 1
     assert "DUPLICATE_ACCOUNT_CODE" in capsys.readouterr().err
+
+
+def test_in_the_package_only_the_operator_cli_names_the_admin_login() -> None:
+    package = Path(ops.__file__).parent
+    naming = [
+        source.relative_to(package).as_posix()
+        for source in package.rglob("*.py")
+        if ops.ADMIN_URL in source.read_text(encoding="utf-8")
+    ]
+    assert naming == ["ops.py"]
 
 
 def test_the_api_and_the_workers_never_import_the_operator_cli() -> None:
