@@ -36,11 +36,11 @@ select = ["E", "W", "F", "I", "B", "UP", "S", "SIM", "RUF", "DTZ", "T20", "PT", 
 [tool.mypy]
 strict = true
 warn_unreachable = true
-files = ["src", "tests", "migrations"]
+files = ["src", "tests", "migrations", "eval"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["tests"]  # shared test helpers (ledger_sql)
+pythonpath = ["tests", "eval"]  # shared test helpers (ledger_sql), and the history seeder
 addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib"]
 xfail_strict = true
 filterwarnings = ["error"]
