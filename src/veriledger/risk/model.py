@@ -50,8 +50,10 @@ FEATURES_VERSION = 2
 FEATURE_LOOKBACK = timedelta(days=30)
 _HOUR, _DAY = timedelta(hours=1), timedelta(days=1)
 
-# The payouts the model covers: live INR payouts, with the account each one debits.
-# Posted from `read_from` to `until`; the second statement also names the account.
+# The payouts the model covers: INR payouts, with the account each one debits, posted
+# from `read_from` to `until`; the second statement also names the account. A payout is
+# taken as it was posted, reversed later or not, so that a reversal, which can come at
+# any time, never changes a payout's features. Reversal entries are not payouts.
 _PAYOUTS = """
 SELECT e.id AS entry_id, e.posted_at, l.account_id, l.amount_minor,
        p.counterparty_ref AS counterparty
@@ -62,7 +64,6 @@ SELECT e.id AS entry_id, e.posted_at, l.account_id, l.amount_minor,
    AND l.currency = 'INR'
    AND e.posted_at >= :read_from
    AND e.posted_at <= :until
-   AND NOT EXISTS (SELECT 1 FROM journal_entry r WHERE r.reverses_entry_id = e.id)
 """
 ALL_PAYOUTS = text(_PAYOUTS)
 ACCOUNT_PAYOUTS = text(_PAYOUTS + "   AND l.account_id = :account_id\n")

@@ -134,34 +134,63 @@ def test_later_payouts_change_nothing_about_an_earlier_one(
     assert features(app_engine, subject) == before
 
 
-def test_only_the_same_accounts_live_inr_payouts_count_as_history(
+def test_only_the_same_accounts_inr_payouts_count_as_history(
     app_engine: Engine, admin_engine: Engine
 ) -> None:
     pair = accounts(app_engine)
     payment = seeding.Payout(*pair, clock(9, 10), kind="PAYMENT")
     elsewhere = paid(accounts(app_engine), clock(9, 20))
-    with seeding.seeding(admin_engine) as conn:
-        [reversed_one, _, _, subject] = seeding.plant(
-            conn, [paid(pair, clock(9)), payment, elsewhere, paid(pair, clock(10))]
-        )
-        seeding.reverse(conn, reversed_one, clock(9, 30))
-    found = features(app_engine, subject)
+    dollars = seeding.Payout(*accounts(app_engine, "USD"), clock(9, 25), currency="USD")
+    entries = seeding.seed(
+        admin_engine, [paid(pair, clock(9)), payment, elsewhere, dollars, paid(pair, clock(10))]
+    )
+    found = features(app_engine, entries[-1])
     assert found is not None
-    assert (found["payouts_last_day"], found["new_counterparty"]) == (0, 1)
+    assert (found["payouts_last_day"], found["new_counterparty"]) == (1, 0)
 
 
-def test_a_payment_a_reversed_payout_and_another_currency_have_no_features(
+@pytest.mark.parametrize("reversed_at", [clock(9, 30), clock(11)], ids=["before", "after"])
+def test_a_reversal_changes_no_payouts_features(
+    app_engine: Engine, admin_engine: Engine, reversed_at: datetime
+) -> None:
+    """A payout counts in later payouts' features as it was posted, reversed or not. A
+    reversal posted after a payout must not change that payout's features, or training,
+    which runs later, would see what scoring could not have; one posted before is kept
+    the same way, so that one rule covers both."""
+    pair = accounts(app_engine)
+    [first, subject] = seeding.seed(admin_engine, [paid(pair, clock(9)), paid(pair, clock(10))])
+    before = features(app_engine, subject)
+    with seeding.seeding(admin_engine) as conn:
+        reversal = seeding.reverse(conn, first, reversed_at)
+    after = features(app_engine, subject)
+    assert before is not None
+    assert (before["payouts_last_hour"], before["new_counterparty"]) == (1, 0)
+    assert after == before
+    assert features(app_engine, first) is not None  # a reversed payout is still one
+    assert features(app_engine, reversal) is None
+
+
+def test_a_reversal_is_not_a_payout_of_the_account_it_debits(
+    app_engine: Engine, admin_engine: Engine
+) -> None:
+    """Reversing a payout debits the account that received it."""
+    wallet, sink = accounts(app_engine)
+    with seeding.seeding(admin_engine) as conn:
+        [payout] = seeding.plant(conn, [paid((wallet, sink), clock(9))])
+        seeding.reverse(conn, payout, clock(9, 30))
+        [from_the_sink] = seeding.plant(conn, [paid((sink, wallet), clock(10))])
+    found = features(app_engine, from_the_sink)
+    assert found is not None
+    assert (found["payouts_last_hour"], found["new_counterparty"]) == (0, 1)
+
+
+def test_a_payment_and_another_currency_have_no_features(
     app_engine: Engine, admin_engine: Engine
 ) -> None:
     pair = accounts(app_engine)
     dollars = seeding.Payout(*accounts(app_engine, "USD"), clock(9), currency="USD")
-    with seeding.seeding(admin_engine) as conn:
-        entries = seeding.plant(
-            conn,
-            [seeding.Payout(*pair, clock(8), kind="PAYMENT"), dollars, paid(pair, clock(10))],
-        )
-        seeding.reverse(conn, entries[2], clock(11))
-    assert [features(app_engine, entry) for entry in entries] == [None] * 3
+    entries = seeding.seed(admin_engine, [seeding.Payout(*pair, clock(8), kind="PAYMENT"), dollars])
+    assert [features(app_engine, entry) for entry in entries] == [None] * 2
     assert features(app_engine, UUID(int=0)) is None
 
 
