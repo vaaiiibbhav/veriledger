@@ -34,20 +34,33 @@ class Payout:
     kind: str = "PAYOUT"
 
 
-INSERT_PAYMENT = text(
+# Each takes one array per column, so any number of payouts costs three statements.
+INSERT_PAYMENTS = text(
     "INSERT INTO payment_transaction (id, client_id, external_ref, kind, debit_account_id, "
     "credit_account_id, currency, amount_minor, counterparty_ref, description, actor, state, "
-    "created_at) VALUES (:id, :seeder, :external_ref, :kind, :debit_account, :credit_account, "
-    ":currency, :amount_minor, :counterparty, 'seeded history', :seeder, "
-    "'AWAITING_SETTLEMENT', :posted_at)"
+    "created_at) "
+    "SELECT p.id, :seeder, 'seed-' || p.id, CAST(p.kind AS payment_kind), p.debit, p.credit, "
+    "p.currency, p.amount, p.counterparty, 'seeded history', :seeder, 'AWAITING_SETTLEMENT', "
+    "p.posted_at "
+    "FROM unnest(CAST(:payments AS uuid[]), CAST(:kinds AS text[]), CAST(:debits AS uuid[]), "
+    "CAST(:credits AS uuid[]), CAST(:currencies AS text[]), CAST(:amounts AS bigint[]), "
+    "CAST(:counterparties AS text[]), CAST(:posted AS timestamptz[])) "
+    "AS p(id, kind, debit, credit, currency, amount, counterparty, posted_at)"
 )
-INSERT_ENTRY = text(
+INSERT_ENTRIES = text(
     "INSERT INTO journal_entry (id, description, actor, posted_at, transaction_id) "
-    "VALUES (:id, 'seeded history', :seeder, :posted_at, :payment_id)"
+    "SELECT e.id, 'seeded history', :seeder, e.posted_at, e.payment "
+    "FROM unnest(CAST(:entries AS uuid[]), CAST(:posted AS timestamptz[]), "
+    "CAST(:payments AS uuid[])) AS e(id, posted_at, payment)"
 )
-INSERT_LINE = text(
+INSERT_LINES = text(
     "INSERT INTO journal_line (entry_id, account_id, currency, direction, amount_minor) "
-    "VALUES (:entry_id, :account_id, :currency, CAST(:direction AS line_direction), :amount)"
+    "SELECT e.id, side.account, e.currency, side.direction, e.amount "
+    "FROM unnest(CAST(:entries AS uuid[]), CAST(:debits AS uuid[]), CAST(:credits AS uuid[]), "
+    "CAST(:currencies AS text[]), CAST(:amounts AS bigint[])) "
+    "AS e(id, debit, credit, currency, amount) "
+    "CROSS JOIN LATERAL (VALUES (e.debit, CAST('DEBIT' AS line_direction)), "
+    "(e.credit, CAST('CREDIT' AS line_direction))) AS side(account, direction)"
 )
 INSERT_REVERSAL = text(
     "INSERT INTO journal_entry (id, description, actor, posted_at, reverses_entry_id, "
@@ -119,46 +132,23 @@ def _verify(conn: Connection) -> None:
 
 def plant(conn: Connection, payouts: Sequence[Payout]) -> list[UUID]:
     """Write each payment, its entry and its two lines. Returns the entry ids in order."""
-    entries = []
-    for payout in payouts:
-        payment_id, entry_id = uuid4(), uuid4()
-        row = {
-            "id": payment_id,
-            "seeder": SEEDER,
-            "external_ref": f"seed-{payment_id}",
-            "kind": payout.kind,
-            "debit_account": payout.debit_account,
-            "credit_account": payout.credit_account,
-            "currency": payout.currency,
-            "amount_minor": payout.amount_minor,
-            "counterparty": payout.counterparty,
-            "posted_at": payout.posted_at,
-        }
-        conn.execute(INSERT_PAYMENT, row)
-        conn.execute(
-            INSERT_ENTRY,
-            {
-                "id": entry_id,
-                "seeder": SEEDER,
-                "posted_at": payout.posted_at,
-                "payment_id": payment_id,
-            },
-        )
-        for account_id, direction in (
-            (payout.debit_account, "DEBIT"),
-            (payout.credit_account, "CREDIT"),
-        ):
-            conn.execute(
-                INSERT_LINE,
-                {
-                    "entry_id": entry_id,
-                    "account_id": account_id,
-                    "currency": payout.currency,
-                    "direction": direction,
-                    "amount": payout.amount_minor,
-                },
-            )
-        entries.append(entry_id)
+    if not payouts:
+        return []
+    entries = [uuid4() for _ in payouts]
+    columns = {
+        "seeder": SEEDER,
+        "payments": [uuid4() for _ in payouts],
+        "entries": entries,
+        "kinds": [p.kind for p in payouts],
+        "debits": [p.debit_account for p in payouts],
+        "credits": [p.credit_account for p in payouts],
+        "currencies": [p.currency for p in payouts],
+        "amounts": [p.amount_minor for p in payouts],
+        "counterparties": [p.counterparty for p in payouts],
+        "posted": [p.posted_at for p in payouts],
+    }
+    for statement in (INSERT_PAYMENTS, INSERT_ENTRIES, INSERT_LINES):
+        conn.execute(statement, columns)
     return entries
 
 
