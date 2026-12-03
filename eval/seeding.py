@@ -3,9 +3,9 @@
 The ledger refuses a backdated entry, even from the admin role. So this switches every
 trigger off for one transaction (`session_replication_role = replica`, which only a
 superuser can set). Foreign keys go off with them: an entry with no lines, or a line
-pointing at nothing, would be accepted. So it touches only the test database, and it
-checks what it wrote before committing. Nothing else may open a way around the
-triggers.
+pointing at nothing, would be accepted. So it touches only the test database, and
+before committing it checks every row the transaction wrote or changed, and every entry
+and payment those rows belong to. Nothing else may open a way around the triggers.
 """
 
 from collections.abc import Iterator, Sequence
@@ -74,36 +74,62 @@ MIRROR_LINES = text(
     "amount_minor FROM journal_line WHERE entry_id = :original"
 )
 
-# What the ledger's own check and its foreign keys would have refused, for the entries
-# this transaction wrote.
+# What the ledger's own checks and foreign keys would have refused, among the rows this
+# transaction wrote or changed: a row's xmin names the transaction that wrote its current
+# version. Entries that gained or changed a line are checked as a whole, old ones too.
 PROBLEMS = text(
     """
-    WITH mine AS (
+    WITH new_line AS (
+        SELECT * FROM journal_line WHERE xmin = pg_current_xact_id()::xid
+    ), touched AS (
         SELECT id, reverses_entry_id FROM journal_entry
-         WHERE created_xact = pg_current_xact_id()::text::bigint
+         WHERE xmin = pg_current_xact_id()::xid
+        UNION
+        SELECT e.id, e.reverses_entry_id
+          FROM journal_entry e JOIN new_line l ON l.entry_id = e.id
+    ), new_payment AS (
+        SELECT * FROM payment_transaction WHERE xmin = pg_current_xact_id()::xid
     )
-    SELECT 'an entry has fewer than two lines' FROM mine e
+    SELECT 'a line belongs to no entry' FROM new_line l
+     WHERE NOT EXISTS (SELECT 1 FROM journal_entry e WHERE e.id = l.entry_id)
+    UNION
+    SELECT 'an entry has fewer than two lines' FROM touched e
      WHERE (SELECT count(*) FROM journal_line l WHERE l.entry_id = e.id) < 2
     UNION
     SELECT 'an entry does not balance'
-      FROM journal_line l JOIN mine e ON e.id = l.entry_id
+      FROM journal_line l JOIN touched e ON e.id = l.entry_id
      GROUP BY l.entry_id, l.currency
     HAVING sum(CASE l.direction WHEN 'DEBIT' THEN l.amount_minor ELSE -l.amount_minor END) <> 0
     UNION
-    SELECT 'a line names a missing account, or one in another currency'
-      FROM journal_line l JOIN mine e ON e.id = l.entry_id
+    SELECT 'a line names a missing account, or one in another currency' FROM new_line l
      WHERE NOT EXISTS (
         SELECT 1 FROM account a WHERE a.id = l.account_id AND a.currency = l.currency)
     UNION
-    SELECT 'an entry reverses a missing entry' FROM mine e
+    SELECT 'a payment names a missing account, or one in another currency' FROM new_payment p
+     WHERE NOT EXISTS (SELECT 1 FROM account a
+                        WHERE a.id = p.debit_account_id AND a.currency = p.currency)
+        OR NOT EXISTS (SELECT 1 FROM account a
+                        WHERE a.id = p.credit_account_id AND a.currency = p.currency)
+    UNION
+    SELECT 'an entry reverses a missing entry' FROM touched e
      WHERE e.reverses_entry_id IS NOT NULL
        AND NOT EXISTS (SELECT 1 FROM journal_entry o WHERE o.id = e.reverses_entry_id)
     """
 )
-# The ledger's own rule that a payment and its entry agree, run by hand.
+# The ledger's own rule that a payment and its entries agree, run by hand for every
+# payment this transaction wrote or changed, or whose entries it touched.
 AGREEMENT = text(
-    "SELECT payment_check_agreement(transaction_id) FROM journal_entry "
-    "WHERE created_xact = pg_current_xact_id()::text::bigint AND transaction_id IS NOT NULL"
+    """
+    SELECT payment_check_agreement(id) FROM (
+        SELECT id FROM payment_transaction WHERE xmin = pg_current_xact_id()::xid
+        UNION
+        SELECT e.transaction_id FROM journal_entry e
+         WHERE e.transaction_id IS NOT NULL
+           AND (e.xmin = pg_current_xact_id()::xid
+                OR EXISTS (SELECT 1 FROM journal_line l
+                            WHERE l.entry_id = e.id AND l.xmin = pg_current_xact_id()::xid))
+    ) AS checked
+    """
 )
 
 

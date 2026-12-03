@@ -83,7 +83,9 @@ CORRUPTIONS = {
     "WHERE entry_id = :id AND direction = 'CREDIT'": "does not balance",
     "UPDATE journal_line SET account_id = gen_random_uuid() "
     "WHERE entry_id = :id AND direction = 'CREDIT'": "missing account",
-    "UPDATE journal_entry SET transaction_id = gen_random_uuid() WHERE id = :id": "does not exist",
+    # Two rules break: the entry names no payment, and its payment lost its entry.
+    "UPDATE journal_entry SET transaction_id = gen_random_uuid() "
+    "WHERE id = :id": "does not exist|says otherwise",
     "UPDATE journal_entry SET reverses_entry_id = gen_random_uuid() "
     "WHERE id = :id": "reverses a missing entry",
     "UPDATE payment_transaction SET amount_minor = amount_minor + 1 WHERE id = "
@@ -109,6 +111,60 @@ def test_it_commits_nothing_the_ledger_would_have_refused(
             text("SELECT count(*) FROM journal_entry WHERE id = :id"), {"id": planted[0]}
         ).scalar_one()
     assert found == 0
+
+
+# Writes that touch rows the transaction did not create, or create rows with no entry.
+# `:old` is an entry committed earlier, `:new` one planted in the same transaction.
+STRAY_WRITES = {
+    "INSERT INTO journal_line (entry_id, account_id, currency, direction, amount_minor) "
+    "SELECT gen_random_uuid(), account_id, currency, direction, amount_minor "
+    "FROM journal_line WHERE entry_id = :new": "belongs to no entry",
+    "INSERT INTO journal_line (entry_id, account_id, currency, direction, amount_minor) "
+    "SELECT :old, account_id, currency, direction, amount_minor "
+    "FROM journal_line WHERE entry_id = :old AND direction = 'DEBIT'": "does not balance",
+    "UPDATE journal_line SET amount_minor = amount_minor + 1 "
+    "WHERE entry_id = :old AND direction = 'DEBIT'": "does not balance",
+    "UPDATE payment_transaction SET state = 'ACCEPTED' WHERE id = "
+    "(SELECT transaction_id FROM journal_entry WHERE id = :old)": "says otherwise",
+    "INSERT INTO payment_transaction (id, client_id, external_ref, kind, debit_account_id, "
+    "credit_account_id, currency, amount_minor, counterparty_ref, description, actor, state) "
+    "SELECT gen_random_uuid(), client_id, 'stray', kind, gen_random_uuid(), credit_account_id, "
+    "currency, amount_minor, counterparty_ref, description, actor, 'ACCEPTED' "
+    "FROM payment_transaction WHERE id = "
+    "(SELECT transaction_id FROM journal_entry WHERE id = :new)": "names a missing account",
+}
+
+
+@pytest.mark.parametrize("write", STRAY_WRITES)
+def test_it_also_checks_rows_it_did_not_create(
+    admin_engine: Engine, app_engine: Engine, pair: tuple[UUID, UUID], write: str
+) -> None:
+    """A stray write in a seeding transaction is just as unchecked as a planted one."""
+    [old] = seeding.seed(admin_engine, [seeding.Payout(*pair, AT)])
+    before = ledger_rows(app_engine, old)
+
+    def plant_then_write() -> None:
+        with seeding.seeding(admin_engine) as conn:
+            [new] = seeding.plant(conn, [seeding.Payout(*pair, AT)])
+            conn.execute(text(write), {"old": old, "new": new})
+
+    with pytest.raises(RuntimeError, match=STRAY_WRITES[write]):
+        plant_then_write()
+    assert ledger_rows(app_engine, old) == before
+
+
+def ledger_rows(app_engine: Engine, entry: UUID) -> tuple[int, int, str]:
+    with app_engine.connect() as conn:
+        row = conn.execute(
+            text(
+                "SELECT (SELECT count(*) FROM journal_line WHERE entry_id = :id), "
+                "(SELECT sum(amount_minor) FROM journal_line WHERE entry_id = :id), "
+                "(SELECT p.state FROM payment_transaction p JOIN journal_entry e "
+                "ON e.transaction_id = p.id WHERE e.id = :id)"
+            ),
+            {"id": entry},
+        ).one()
+    return row[0], row[1], row[2]
 
 
 def test_the_triggers_come_back_when_its_transaction_ends(
