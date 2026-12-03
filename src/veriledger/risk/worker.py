@@ -44,8 +44,7 @@ class RiskHandler:
     def retrain(self, db: Engine, *, until: datetime | None = None) -> bool:
         """Fit a new model from the ledger. If that fails, say so and keep the old one."""
         try:
-            with db.connect() as conn:
-                self.model = model.train(conn, until=until or datetime.now(UTC))
+            self.model = model.train(db, until=until or datetime.now(UTC))
         except Exception as error:  # the rules run with or without a model
             log.error("the model could not be trained:\n%s", describe(error))
             return False

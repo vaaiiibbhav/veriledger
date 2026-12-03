@@ -243,8 +243,9 @@ def test_a_cold_start_is_not_a_failure(
 def test_a_failed_training_keeps_the_model_there_was(
     app_engine: Engine, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    def broken(conn: Connection, *, until: datetime) -> None:
-        conn.execute(text("SELECT 1 / 0"))
+    def broken(db: Engine, *, until: datetime) -> None:
+        with db.connect() as conn:
+            conn.execute(text("SELECT 1 / 0"))
 
     monkeypatch.setattr(model, "train", broken)
     handler = with_a_model()

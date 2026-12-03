@@ -4,6 +4,7 @@ start and what a flag of its records."""
 import itertools
 import logging
 import math
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -12,7 +13,7 @@ from uuid import UUID
 import pytest
 import seeding
 from risk_helpers import accounts
-from sqlalchemy import Engine, text
+from sqlalchemy import URL, Engine, create_engine, text
 
 from veriledger.risk import model
 
@@ -164,6 +165,44 @@ def test_a_payment_a_reversed_payout_and_another_currency_have_no_features(
     assert features(app_engine, UUID(int=0)) is None
 
 
+def test_history_reaches_back_30_days_and_no_further(
+    app_engine: Engine, admin_engine: Engine
+) -> None:
+    """Every feature looks back a fixed span, so a payout's features never depend on
+    how much older history the account has, or on how much of it was read."""
+    pair = accounts(app_engine)
+    subject_at = clock(10)
+    planted = [
+        paid(pair, subject_at - timedelta(days=30, microseconds=1), 10_000, "b"),  # too old
+        paid(pair, subject_at - timedelta(days=30), 100, "a"),  # the oldest that counts
+        paid(pair, subject_at - timedelta(days=1), 300, "c"),
+        paid(pair, subject_at, 400, "b"),
+    ]
+    *_, subject = seeding.seed(admin_engine, planted)
+    assert features(app_engine, subject) == pytest.approx(
+        {
+            "log_amount": math.log(400),
+            # 100 and 300 average 200, with a sample deviation of 100 * sqrt(2).
+            "amount_z_score": math.sqrt(2),
+            **hour_of(10),
+            "payouts_last_hour": 0,
+            "payouts_last_day": 1,  # exactly a day before counts
+            "log_seconds_since_previous": math.log1p(24 * 3600),
+            "new_counterparty": 1,  # "b" was paid, but more than 30 days before
+        }
+    )
+
+
+def test_payouts_at_the_same_instant_are_not_each_others_history(
+    app_engine: Engine, admin_engine: Engine
+) -> None:
+    pair = accounts(app_engine)
+    together = [paid(pair, clock(10), 100, "a"), paid(pair, clock(10), 300, "a")]
+    entries = seeding.seed(admin_engine, together)
+    found = [features(app_engine, entry) for entry in entries]
+    assert [(f["payouts_last_hour"], f["new_counterparty"]) for f in found if f] == [(0, 1)] * 2
+
+
 def test_the_hour_of_day_is_read_in_utc_whatever_the_session_says(
     app_engine: Engine, admin_engine: Engine
 ) -> None:
@@ -175,12 +214,88 @@ def test_the_hour_of_day_is_read_in_utc_whatever_the_session_says(
     assert row.features[2:4] == pytest.approx(list(hour_of(10).values()))
 
 
+# --- cost --------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def impatient_engine(app_test_url: URL) -> Iterator[Engine]:
+    """The app role with a 1.5 s statement timeout, where the real one is 10 s, and the
+    least working memory PostgreSQL allows: a plan whose cost depends on what fits in
+    memory then shows it on small data."""
+    options = "-c statement_timeout=1500 -c work_mem=64kB"
+    engine = create_engine(app_test_url, connect_args={"options": options})
+    yield engine
+    engine.dispose()
+
+
+def analyze(admin_engine: Engine) -> None:
+    """A bulk load leaves the planner's statistics behind; autovacuum would catch up."""
+    with admin_engine.begin() as conn:
+        conn.execute(text("ANALYZE journal_entry, journal_line, payment_transaction"))
+
+
+BUSY = 20_000
+
+
+def test_a_busy_account_is_trained_on_and_scored_well_within_the_timeout(
+    impatient_engine: Engine, app_engine: Engine, admin_engine: Engine
+) -> None:
+    """One payout every 3 seconds for 17 hours. A frame that is rebuilt for every row
+    costs time in proportion to the square of that: several seconds here."""
+    until, pair = quiet_month(), accounts(app_engine)
+    start = until - timedelta(seconds=3 * BUSY)
+    busy = [
+        paid(pair, start + timedelta(seconds=3 * n), 900 + n % 97, f"cp-{n % 7}")
+        for n in range(BUSY)
+    ]
+    entries = seeding.seed(admin_engine, busy)
+    analyze(admin_engine)
+    fitted = model.train(impatient_engine, until=until)
+    assert fitted is not None
+    assert fitted.rows == BUSY
+    with impatient_engine.connect() as conn:
+        assert model.features_of(conn, entries[-1]) is not None
+
+
+def test_training_reads_only_what_its_payouts_can_look_back_on(
+    app_engine: Engine, admin_engine: Engine
+) -> None:
+    """History older than the training window plus the lookback is never read, so it
+    costs nothing however much of it there is."""
+    until, pair = quiet_month(), accounts(app_engine)
+    oldest_needed = until - model.TRAINING_WINDOW - model.FEATURE_LOOKBACK
+    edge = [paid(pair, oldest_needed), paid(pair, oldest_needed - timedelta(microseconds=1))]
+    too_old = [paid(pair, oldest_needed - timedelta(days=1 + n)) for n in range(200)]
+    seeding.seed(admin_engine, [*too_old, *edge, *ordinary(pair, until, 50)])
+    with app_engine.connect() as conn:
+        read = model.training_payouts(conn, until=until)
+    assert len(read) == 51  # the 50, and the one exactly at the edge
+
+
+def test_no_connection_is_held_while_the_model_fits(
+    app_engine: Engine, admin_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fitting is slow and needs no database. A connection held open meanwhile would sit
+    idle in its transaction, where the server's 15 s limit could end it."""
+    until, pair = quiet_month(), accounts(app_engine)
+    seeding.seed(admin_engine, ordinary(pair, until, 300))
+    held: list[int] = []
+    real_fit = model.fit
+
+    def fit(matrix: Sequence[Sequence[float]]) -> tuple[Any, float]:
+        held.append(app_engine.pool.checkedout())  # type: ignore[attr-defined]
+        return real_fit(matrix)
+
+    monkeypatch.setattr(model, "fit", fit)
+    assert model.train(app_engine, until=until) is not None
+    assert held == [0]
+
+
 # --- training and the cold start -----------------------------------------------------
 
 
 def trained(app_engine: Engine, until: datetime) -> model.FittedModel | None:
-    with app_engine.connect() as conn:
-        return model.train(conn, until=until)
+    return model.train(app_engine, until=until)
 
 
 def test_with_nothing_to_learn_from_the_model_stays_off(
@@ -296,6 +411,7 @@ def test_a_payout_that_scores_above_the_threshold_is_flagged_with_what_produced_
     assert set(evidence["features"]) == set(model.FEATURES)
     assert (evidence["threshold"], evidence["training_rows"]) == (below_it.threshold, 300)
     assert evidence["seed"] == model.SEED
+    assert evidence["features_version"] == model.FEATURES_VERSION
     assert datetime.fromisoformat(evidence["trained_from"]) == fitted.trained_from
     assert datetime.fromisoformat(evidence["trained_to"]) == fitted.trained_to
     assert set(evidence["versions"]) == {"scikit-learn", "numpy", "scipy"}
