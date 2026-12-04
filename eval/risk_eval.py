@@ -373,6 +373,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         make_engine(require_database_url(name).set(database=seeding.TEST_DATABASE))
         for name in ("VERILEDGER_MIGRATIONS_DATABASE_URL", "VERILEDGER_DATABASE_URL")
     )
+    try:
+        return _evaluate(admin_engine, app_engine, args.seed, write=not args.dry_run)
+    finally:
+        admin_engine.dispose()
+        app_engine.dispose()
+
+
+def _evaluate(admin_engine: Engine, app_engine: Engine, seed: int, *, write: bool) -> int:
     head = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini"))).get_current_head()
     with admin_engine.connect() as conn:  # the app role cannot read the revision
         at_revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
@@ -385,23 +393,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     report = {
         "what_this_measures": MEANING,
         "run": {
-            "seed": args.seed,
+            "seed": seed,
             "git_commit": commit,
             "date": datetime.now(UTC).date().isoformat(),
             "python": platform.python_version(),
             "postgresql": server,
         },
         "thresholds": "As loaded from risk_rule_config. Nothing was tuned on any seed.",
-        **run_cases(admin_engine, app_engine, generate(args.seed)),
+        **run_cases(admin_engine, app_engine, generate(seed)),
     }
     written = json.dumps(report, indent=2) + "\n"
     sys.stdout.write(written)
-    if not args.dry_run:
+    if write:
         RUNS.mkdir(exist_ok=True)
-        path = RUNS / f"risk-rules-seed{args.seed}-{commit[:7]}.json"
+        path = RUNS / f"risk-rules-seed{seed}-{commit[:7]}.json"
         with path.open("x", encoding="utf-8", newline="\n") as file:  # never overwrite
             file.write(written)
-        sys.stderr.write(f"wrote {path.relative_to(ROOT).as_posix()}\n")
+        sys.stderr.write(f"wrote {path.as_posix()}\n")
     return 0
 
 

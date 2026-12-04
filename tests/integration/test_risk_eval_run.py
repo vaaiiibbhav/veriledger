@@ -1,7 +1,65 @@
-"""The evaluation against the real rules, on a few of its own cases."""
+"""The evaluation against the real rules, on a few of its own cases, and the guards on
+what it writes to eval/runs/."""
 
+from pathlib import Path
+from typing import Any
+
+import pytest
 import risk_eval
-from sqlalchemy import Engine
+from alembic.script import ScriptDirectory
+from sqlalchemy import URL, Engine
+
+
+@pytest.fixture
+def evaluation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, app_test_url: URL, admin_test_url: URL
+) -> Path:
+    """main() on a clean tree at a made-up commit, writing to a scratch folder, with the
+    cases replaced by a stub: only its guards run for real."""
+    for name, url in (
+        ("VERILEDGER_DATABASE_URL", app_test_url),
+        ("VERILEDGER_MIGRATIONS_DATABASE_URL", admin_test_url),
+    ):
+        monkeypatch.setenv(name, url.render_as_string(hide_password=False))
+    answers = {("status", "--porcelain"): "", ("rev-parse", "HEAD"): "c0ffee" + "0" * 34}
+    monkeypatch.setattr(risk_eval, "_git", lambda *args: answers[args])
+    monkeypatch.setattr(risk_eval, "RUNS", tmp_path)
+    monkeypatch.setattr(risk_eval, "run_cases", lambda *args: {"rules": {}})
+    return tmp_path
+
+
+def test_it_writes_nothing_from_a_tree_with_changes(
+    evaluation: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A run names the commit it measured, which says nothing of uncommitted code."""
+    monkeypatch.setattr(risk_eval, "_git", lambda *args: " M src/veriledger/risk/engine.py")
+    assert risk_eval.main(["--seed", "7"]) == 1
+    assert "commit first" in capsys.readouterr().err
+    assert list(evaluation.iterdir()) == []
+
+
+def test_it_never_overwrites_a_run(evaluation: Path) -> None:
+    kept = evaluation / "risk-rules-seed7-c0ffee0.json"
+    kept.write_text("an earlier run\n", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        risk_eval.main(["--seed", "7"])
+    assert kept.read_text(encoding="utf-8") == "an earlier run\n"
+
+
+def test_it_refuses_a_database_at_another_revision(
+    evaluation: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class Elsewhere:
+        def get_current_head(self) -> str:
+            return "9999"
+
+    def from_config(*args: Any) -> Elsewhere:
+        return Elsewhere()
+
+    monkeypatch.setattr(ScriptDirectory, "from_config", from_config)
+    assert risk_eval.main(["--seed", "7"]) == 1
+    assert "not 9999" in capsys.readouterr().err
+    assert list(evaluation.iterdir()) == []
 
 
 def test_it_plants_the_cases_and_reports_what_the_rules_made_of_them(
