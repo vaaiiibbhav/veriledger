@@ -28,8 +28,12 @@ line-length = 100
 target-version = "py313"
 
 [tool.ruff.lint]
-# DTZ: every datetime must be timezone-aware. S: bandit security checks.
-select = ["E", "W", "F", "I", "B", "UP", "S", "SIM", "RUF", "DTZ", "T20", "PT", "N"]
+# DTZ: every datetime must be timezone-aware. S: bandit security checks. TID: absolute
+# imports only, so a search for "veriledger.risk" finds every import of it.
+select = ["E", "W", "F", "I", "B", "UP", "S", "SIM", "RUF", "DTZ", "T20", "PT", "N", "TID"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"] # assert is how pytest works

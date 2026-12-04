@@ -16,7 +16,7 @@ from ledger_sql import (
     post,
     wait_for,
 )
-from sqlalchemy import Engine, text
+from sqlalchemy import Connection, Engine, text
 from sqlalchemy.exc import IntegrityError
 
 from veriledger.ledger import service
@@ -273,3 +273,54 @@ def test_downgrade_sees_rows_committed_while_it_waits(
                 downgrade.result(timeout=20)
     finally:
         command.upgrade(alembic_config(), "head")
+
+
+def add_a_flag(conn: Connection) -> None:
+    a, b = open_account(conn, allow_negative=True), open_account(conn, allow_negative=True)
+    conn.execute(ADD_FLAG, {"entry": post(conn, [debit(a, 1), credit(b, 1)])})
+
+
+def change_a_threshold(conn: Connection) -> None:
+    conn.execute(
+        text(
+            "UPDATE risk_rule_config SET params = '{\"window_seconds\": 60}' "
+            "WHERE rule_code = 'DUPLICATE_PAYOUT'"
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("table", "write", "refusal"),
+    [
+        ("reconciliation_anomalies", add_a_flag, "reconciliation_anomalies has rows"),
+        ("risk_rule_config", change_a_threshold, "risk_rule_config has changed thresholds"),
+    ],
+)
+def test_the_0010_downgrade_sees_a_write_committed_while_it_waits(
+    alembic_config: Callable[..., Config],
+    rebuild: Callable[..., None],
+    admin_engine: Engine,
+    table: str,
+    write: Callable[[Connection], None],
+    refusal: str,
+) -> None:
+    rebuild("0010")
+    waiting = text(
+        "SELECT EXISTS (SELECT 1 FROM pg_locks "
+        "WHERE relation = CAST(:table AS regclass) AND NOT granted)"
+    )
+
+    def downgrade_is_waiting() -> bool:
+        with admin_engine.connect() as conn:
+            return bool(conn.execute(waiting, {"table": table}).scalar())
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool, admin_engine.connect() as writer:
+            write(writer)  # not committed yet: invisible to the downgrade's check
+            downgrade = pool.submit(command.downgrade, alembic_config(), "0009")
+            assert wait_for(downgrade_is_waiting)
+            writer.commit()
+            with pytest.raises(RuntimeError, match=refusal):
+                downgrade.result(timeout=20)
+    finally:
+        rebuild()  # the write was committed: later tests need the starting thresholds

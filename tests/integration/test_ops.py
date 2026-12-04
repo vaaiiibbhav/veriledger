@@ -5,14 +5,17 @@ import json
 import subprocess
 import sys
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
+from ledger_sql import wait_for
 from sqlalchemy import URL, Engine, text
 
 from veriledger import ops
 from veriledger.api.auth import authenticate
+from veriledger.risk.models import RuleCode
 
 
 @pytest.fixture
@@ -197,6 +200,37 @@ def test_the_cli_refuses_a_malformed_command(cli: None, command: list[str]) -> N
     with pytest.raises(SystemExit) as caught:
         ops.main(command)
     assert caught.value.code == 2
+
+
+WAITING_ON_A_TRANSACTION = text(
+    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted)"
+)
+
+
+def test_two_threshold_changes_at_once_keep_both(
+    app_engine: Engine, admin_engine: Engine, starting_thresholds: dict[str, float]
+) -> None:
+    """The command locks the row before it reads it. Reading first, it would merge its
+    change into thresholds that another change was about to replace, and undo that."""
+
+    def it_waits() -> bool:
+        with app_engine.connect() as conn:
+            return bool(conn.execute(WAITING_ON_A_TRANSACTION).scalar())
+
+    with ThreadPoolExecutor(max_workers=1) as pool, admin_engine.connect() as other:
+        other.execute(
+            text(
+                "UPDATE risk_rule_config SET params = params || '{\"multiplier\": 2.5}' "
+                "WHERE rule_code = 'VELOCITY_SPIKE'"
+            )
+        )
+        change = pool.submit(
+            ops.set_thresholds, admin_engine, RuleCode.VELOCITY_SPIKE, {"min_count": 8}
+        )
+        assert wait_for(it_waits)
+        other.commit()
+        change.result(timeout=20)
+    assert velocity_params(app_engine) == starting_thresholds | {"multiplier": 2.5, "min_count": 8}
 
 
 def test_changing_a_threshold_needs_the_admin_login(
