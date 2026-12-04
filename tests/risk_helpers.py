@@ -31,6 +31,24 @@ def accounts(app_engine: Engine, currency: str = "INR") -> tuple[UUID, UUID]:
         )
 
 
+def found_in_a_hurry(conn: Connection, code: RuleCode, entry: UUID) -> Found:
+    """The rule's answer on this connection with a 1.5 s statement timeout, where the
+    real one is 10 s, and the least working memory PostgreSQL allows: a plan whose cost
+    depends on what fits in memory then shows it on small data. Ends with the caller's
+    transaction."""
+    conn.execute(text("ANALYZE journal_entry, journal_line, payment_transaction"))
+    conn.execute(text("SET LOCAL statement_timeout = '1500ms'"))
+    conn.execute(text("SET LOCAL work_mem = '64kB'"))
+    params = engine.load_params(conn, code)
+    return {(m.entry_id, m.related_entry_id) for m in engine.matches(conn, code, params, entry)}
+
+
+def analyze(admin_engine: Engine) -> None:
+    """A bulk load leaves the planner's statistics behind; autovacuum would catch up."""
+    with admin_engine.begin() as conn:
+        conn.execute(text("ANALYZE journal_entry, journal_line, payment_transaction"))
+
+
 def found(
     app_engine: Engine, code: RuleCode, entry: UUID, params: engine.Params | None = None
 ) -> Found:

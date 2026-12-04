@@ -146,6 +146,29 @@ def seeding(admin_engine: Engine) -> Iterator[Connection]:
         _verify(conn)
 
 
+@contextmanager
+def rolled_back(admin_engine: Engine) -> Iterator[Connection]:
+    """Like seeding(), but everything is rolled back at the end, so nothing needs
+    checking: for a test that needs a lot of history only while it looks at it.
+
+    Rolled-back rows still take space until a vacuum, and every later scan reads past
+    them, so this vacuums at the end, as autovacuum eventually would."""
+    with admin_engine.connect() as conn:
+        transaction = conn.begin()
+        try:
+            database = conn.execute(text("SELECT current_database()")).scalar_one()
+            if database != TEST_DATABASE:
+                raise RuntimeError(f"the history seeder only seeds {TEST_DATABASE}, not {database}")
+            conn.execute(text("SET LOCAL session_replication_role = 'replica'"))
+            yield conn
+        finally:
+            transaction.rollback()
+        # VACUUM cannot run inside a transaction.
+        conn.execution_options(isolation_level="AUTOCOMMIT").exec_driver_sql(
+            "VACUUM journal_entry, journal_line, payment_transaction"
+        )
+
+
 def _verify(conn: Connection) -> None:
     problems = sorted(conn.execute(PROBLEMS).scalars())
     if problems:

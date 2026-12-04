@@ -4,7 +4,7 @@ start and what a flag of its records."""
 import itertools
 import logging
 import math
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -12,8 +12,8 @@ from uuid import UUID
 
 import pytest
 import seeding
-from risk_helpers import accounts
-from sqlalchemy import URL, Engine, create_engine, text
+from risk_helpers import accounts, analyze
+from sqlalchemy import Engine, text
 
 from veriledger.risk import model
 
@@ -244,23 +244,6 @@ def test_the_hour_of_day_is_read_in_utc_whatever_the_session_says(
 
 
 # --- cost --------------------------------------------------------------------------------
-
-
-@pytest.fixture
-def impatient_engine(app_test_url: URL) -> Iterator[Engine]:
-    """The app role with a 1.5 s statement timeout, where the real one is 10 s, and the
-    least working memory PostgreSQL allows: a plan whose cost depends on what fits in
-    memory then shows it on small data."""
-    options = "-c statement_timeout=1500 -c work_mem=64kB"
-    engine = create_engine(app_test_url, connect_args={"options": options})
-    yield engine
-    engine.dispose()
-
-
-def analyze(admin_engine: Engine) -> None:
-    """A bulk load leaves the planner's statistics behind; autovacuum would catch up."""
-    with admin_engine.begin() as conn:
-        conn.execute(text("ANALYZE journal_entry, journal_line, payment_transaction"))
 
 
 BUSY = 20_000

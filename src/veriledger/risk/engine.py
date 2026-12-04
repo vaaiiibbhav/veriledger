@@ -50,7 +50,8 @@ class Rule:
 
 RULES: Mapping[RuleCode, Rule] = {
     RuleCode.DUPLICATE_PAYOUT: Rule(1, DuplicatePayoutParams),
-    RuleCode.VELOCITY_SPIKE: Rule(1, VelocitySpikeParams),
+    # 2: the evidence names the window by its bounds, no longer by up to 100 of its ids.
+    RuleCode.VELOCITY_SPIKE: Rule(2, VelocitySpikeParams),
 }
 
 

@@ -2,6 +2,7 @@
 in the same currency, within the window. The later one is flagged."""
 
 import dataclasses
+import itertools
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -15,6 +16,7 @@ from risk_helpers import (
     flags_in_any_order,
     found,
     found_by_sql,
+    found_in_a_hurry,
     post_in,
 )
 from sqlalchemy import Engine, text
@@ -165,6 +167,19 @@ def test_any_order_of_evaluation_gives_the_same_flags(
     results = flags_in_any_order(app_engine, RULE, entries)
     expected = {(entries[1], entries[0]), (entries[2], entries[1]), (entries[4], entries[3])}
     assert results == [expected] * len(results)
+
+
+def test_a_run_of_identical_payouts_is_evaluated_well_within_the_timeout(
+    admin_engine: Engine, pair: tuple[UUID, UUID]
+) -> None:
+    """A fixed fee paid five times a second for 100 minutes. The payout 10 minutes
+    before the newest can be the twin of each of the 3,000 after it, and each of those
+    needs the payout just before it."""
+    with seeding.rolled_back(admin_engine) as conn:
+        entries = seeding.plant(conn, [twin(pair, 0.2 * n) for n in range(30_000)])
+        last = entries[-3_001:]
+        flagged = found_in_a_hurry(conn, RULE, last[1])
+    assert flagged == {(later, earlier) for earlier, later in itertools.pairwise(last)}
 
 
 # --- commit order: really posted, so that posted_at is when each transaction started --

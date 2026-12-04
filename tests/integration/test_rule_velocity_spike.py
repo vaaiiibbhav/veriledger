@@ -20,6 +20,7 @@ from risk_helpers import (
     flags_in_any_order,
     found,
     found_by_sql,
+    found_in_a_hurry,
     post_in,
 )
 from sqlalchemy import Engine, text
@@ -89,8 +90,37 @@ def test_an_account_with_no_history_has_a_baseline_of_zero_not_of_nothing(
     assert (evidence["window_count"], evidence["history_count"]) == (5, 0)
     assert evidence["baseline_per_window"] == 0
     assert evidence["debit_account_id"] == str(pair[0])
-    assert set(evidence["window_entry_ids"]) == {str(entry) for entry in entries}
-    assert set(evidence) >= {"window_start", "window_end", "history_start"}
+    # The bounds name the payouts that were counted; the window ends at the flagged one.
+    assert set(evidence) == {
+        "debit_account_id",
+        "window_start",
+        "window_end",
+        "window_count",
+        "history_start",
+        "history_count",
+        "baseline_per_window",
+    }
+    assert datetime.fromisoformat(evidence["window_end"]) == at(FIVE[-1])
+    assert datetime.fromisoformat(evidence["window_start"]) == at(FIVE[-1] - HOUR)
+    assert datetime.fromisoformat(evidence["history_start"]) == at(HISTORY_START)
+
+
+BASELINE = "CAST(:multiplier AS numeric) * c.history_count"
+
+
+def test_without_a_zero_baseline_a_new_accounts_spike_is_missed(
+    admin_engine: Engine, app_engine: Engine, pair: tuple[UUID, UUID]
+) -> None:
+    """D8. Were the baseline an average over the rows of history, a new account would
+    have none: NULL, and `count > 3 * NULL` is never true."""
+    entries = seeding.seed(admin_engine, burst(pair))
+    statement = engine.rule_sql(RULE)
+    assert statement.count(BASELINE) == 1
+    as_an_average = statement.replace(
+        BASELINE, "CAST(:multiplier AS numeric) * NULLIF(c.history_count, 0)"
+    )
+    assert found_by_sql(app_engine, RULE, statement, entries[4]) == {(entries[4], None)}
+    assert found_by_sql(app_engine, RULE, as_an_average, entries[4]) == set()
 
 
 def test_each_payout_from_the_minimum_on_is_flagged(
@@ -266,26 +296,36 @@ def test_any_order_of_evaluation_gives_the_same_flags(
     assert results == [{(entry, None) for entry in entries[4:]}] * len(results)
 
 
-def most_loops(node: dict[str, Any]) -> int:
-    """The largest number of times any subquery of a plan ran."""
-    mine = node["Actual Loops"] if node.get("Parent Relationship") == "SubPlan" else 0
-    return max([mine, *(most_loops(child) for child in node.get("Plans", []))])
+# --- cost: counted once per candidate window, a burst or a long history would grow with
+# the square of the payouts, until the statement timeout ended the evaluation ----------
 
 
-def test_an_evaluation_counts_only_the_windows_that_hold_the_payout(
-    admin_engine: Engine, app_engine: Engine, pair: tuple[UUID, UUID]
+def spaced(pair: tuple[UUID, UUID], count: int, seconds_apart: float) -> list[seeding.Payout]:
+    return [
+        seeding.Payout(*pair, at(n * seconds_apart), amount_minor=100 + n % 89, counterparty="x")
+        for n in range(count)
+    ]
+
+
+def test_a_burst_is_evaluated_well_within_the_timeout(
+    admin_engine: Engine, pair: tuple[UUID, UUID]
 ) -> None:
-    """Counting a window for every payout the account ever made would grow with the
-    square of its history, until a busy account met the statement timeout."""
-    entries = seeding.seed(admin_engine, history(pair, 60))  # 2000 seconds apart
-    with app_engine.connect() as conn:
-        params = engine.load_params(conn, RULE)
-        [plan] = conn.execute(
-            text("EXPLAIN (ANALYZE, FORMAT JSON) " + engine.rule_sql(RULE)),
-            engine.bindings(params, entries[30]),
-        ).scalar_one()
-    # Its own window, and the one other that reaches back to it.
-    assert most_loops(plan["Plan"]) == 2
+    """5,000 payouts in 50 minutes. The first is in every window of the burst."""
+    with seeding.rolled_back(admin_engine) as conn:
+        entries = seeding.plant(conn, spaced(pair, 5_000, 0.6))
+        flagged = found_in_a_hurry(conn, RULE, entries[0])
+    assert flagged == {(entry, None) for entry in entries[4:]}
+
+
+def test_a_long_busy_history_is_evaluated_well_within_the_timeout(
+    admin_engine: Engine, pair: tuple[UUID, UUID]
+) -> None:
+    """Ten payouts a minute for three and a half days, every one of them in history.
+    The payout an hour before the newest is in 600 windows."""
+    with seeding.rolled_back(admin_engine) as conn:
+        entries = seeding.plant(conn, spaced(pair, 50_000, 6))
+        flagged = found_in_a_hurry(conn, RULE, entries[-600])
+    assert flagged == set()
 
 
 # --- commit order: really posted, so that posted_at is when each transaction started --

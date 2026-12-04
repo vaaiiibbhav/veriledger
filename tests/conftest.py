@@ -9,7 +9,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from redis import Redis
-from sqlalchemy import URL, Connection, Engine, make_url, text
+from sqlalchemy import URL, Connection, Engine, create_engine, make_url, text
 
 from veriledger.config import require_env
 from veriledger.db import make_engine
@@ -68,6 +68,17 @@ def app_engine(migrated_db: None, app_test_url: URL) -> Iterator[Engine]:
 @pytest.fixture(scope="session")
 def admin_engine(migrated_db: None, admin_test_url: URL) -> Iterator[Engine]:
     engine = make_engine(admin_test_url)
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture
+def impatient_engine(app_test_url: URL) -> Iterator[Engine]:
+    """The app role with a 1.5 s statement timeout, where the real one is 10 s, and the
+    least working memory PostgreSQL allows: a plan whose cost depends on what fits in
+    memory then shows it on small data."""
+    options = "-c statement_timeout=1500 -c work_mem=64kB"
+    engine = create_engine(app_test_url, connect_args={"options": options})
     yield engine
     engine.dispose()
 

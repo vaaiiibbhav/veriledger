@@ -22,55 +22,75 @@ payout AS (
 subject AS (
     SELECT * FROM payout WHERE id = CAST(:entry_id AS uuid)
 ),
+-- Only these payouts can fall in a candidate's window or history; anything older is
+-- before all of them alike, and so changes none of the counts below.
+nearby AS (
+    SELECT x.*
+      FROM subject s
+      JOIN payout x
+        ON x.posted_at >= s.posted_at - make_interval(secs => CAST(:window_seconds AS integer))
+                                      - make_interval(secs => CAST(:history_seconds AS integer))
+       AND x.posted_at <= s.posted_at + make_interval(secs => CAST(:window_seconds AS integer))
+),
 -- The payouts whose window holds the subject: those posted from its time up to one
--- window later. MATERIALIZED, or PostgreSQL moves the count condition below this join
--- and counts a window for every payout the account has ever made.
-candidate AS MATERIALIZED (
+-- window later.
+candidate AS (
     SELECT c.*
       FROM subject s
-      JOIN payout c
+      JOIN nearby c
         ON c.posted_at >= s.posted_at
        AND c.posted_at <= s.posted_at + make_interval(secs => CAST(:window_seconds AS integer))
 ),
-bounds AS (
-    SELECT id,
-           account_id,
-           posted_at AS window_end,
-           posted_at - make_interval(secs => CAST(:window_seconds AS integer)) AS window_start,
-           posted_at - make_interval(secs => CAST(:window_seconds AS integer))
-                     - make_interval(secs => CAST(:history_seconds AS integer)) AS history_start
+-- One pass over time. Each nearby payout is three events: it arrives; it leaves the
+-- window of any candidate more than a window after it; it leaves that candidate's
+-- history more than a window and a history after it. Each candidate is a probe. At an
+-- equal time arrivals come before probes and leavings after, so a payout exactly at a
+-- window's start or end, or at its history's start, is counted where it belongs.
+event AS (
+    SELECT posted_at AS at, 0 AS turn, 1 AS arrived, 0 AS left_window, 0 AS left_history,
+           CAST(NULL AS uuid) AS probe
+      FROM nearby
+    UNION ALL
+    SELECT posted_at + make_interval(secs => CAST(:window_seconds AS integer)), 2, 0, 1, 0, NULL
+      FROM nearby
+    UNION ALL
+    SELECT posted_at + make_interval(secs => CAST(:window_seconds AS integer))
+                     + make_interval(secs => CAST(:history_seconds AS integer)), 2, 0, 0, 1, NULL
+      FROM nearby
+    UNION ALL
+    SELECT posted_at, 1, 0, 0, 0, id
       FROM candidate
 ),
--- count(*) over an empty history is 0, where an average would be NULL and no comparison
--- with it would ever be true. Each candidate is counted afresh, so one evaluation costs
--- candidates times the account's payouts: a window function would make it linear if
--- that ever shows.
+-- Running totals from the first event on. Every frame starts at the first row, so it
+-- only grows, and nothing is ever read twice: the cost stays in proportion to the
+-- events however they fall, and even when they do not fit in memory.
+swept AS (
+    SELECT probe, at,
+           sum(arrived) OVER sweep AS arrived,
+           sum(left_window) OVER sweep AS left_window,
+           sum(left_history) OVER sweep AS left_history
+      FROM event
+    WINDOW sweep AS (ORDER BY at, turn ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+),
+-- Arrived and not yet left the window: in it. Left the window but not the history: in
+-- the history. No history counts as 0, never as NULL.
 counted AS (
-    SELECT b.*,
-           (SELECT count(*) FROM payout x
-             WHERE x.posted_at >= b.window_start AND x.posted_at <= b.window_end
-           ) AS window_count,
-           (SELECT count(*) FROM payout x
-             WHERE x.posted_at >= b.history_start AND x.posted_at < b.window_start
-           ) AS history_count
-      FROM bounds b
+    SELECT probe AS id,
+           at AS window_end,
+           arrived - left_window AS window_count,
+           left_window - left_history AS history_count
+      FROM swept
+     WHERE probe IS NOT NULL
 )
 SELECT c.id AS entry_id,
        CAST(NULL AS uuid) AS related_entry_id,
        jsonb_build_object(
-           'debit_account_id', c.account_id,
-           'window_start', c.window_start,
+           'debit_account_id', (SELECT account_id FROM subject),
+           'window_start', c.window_end - make_interval(secs => CAST(:window_seconds AS integer)),
            'window_end', c.window_end,
            'window_count', c.window_count,
-           -- The latest 100 at most, so a very long burst cannot make evidence huge.
-           'window_entry_ids', (
-               SELECT jsonb_agg(latest.id)
-                 FROM (SELECT x.id FROM payout x
-                        WHERE x.posted_at >= c.window_start AND x.posted_at <= c.window_end
-                        ORDER BY x.posted_at DESC, x.id DESC
-                        LIMIT 100) AS latest
-           ),
-           'history_start', c.history_start,
+           'history_start', c.window_end - make_interval(secs => CAST(:window_seconds AS integer))
+                                         - make_interval(secs => CAST(:history_seconds AS integer)),
            'history_count', c.history_count,
            'baseline_per_window', round(
                c.history_count * CAST(:window_seconds AS numeric)
@@ -82,4 +102,3 @@ SELECT c.id AS entry_id,
    -- that the comparison divides and rounds nothing.
    AND c.window_count * CAST(:history_seconds AS numeric)
        > CAST(:multiplier AS numeric) * c.history_count * CAST(:window_seconds AS numeric)
- ORDER BY c.id

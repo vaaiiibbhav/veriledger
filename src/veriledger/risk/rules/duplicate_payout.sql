@@ -21,39 +21,41 @@ payout AS (
 subject AS (
     SELECT * FROM payout WHERE id = CAST(:entry_id AS uuid)
 ),
--- The payouts that this one can make into a repeat: itself, and any like it that was
--- posted up to one window later.
-candidate AS (
-    SELECT c.*
+-- The payouts like the subject from one window before it to one window after: every
+-- payout the subject can be the twin of, and every twin each of those can have.
+alike AS (
+    SELECT x.*
       FROM subject s
-      JOIN payout c
-        ON c.counterparty_ref = s.counterparty_ref
-       AND c.currency = s.currency
-       AND c.amount_minor = s.amount_minor
-       AND c.posted_at >= s.posted_at
-       AND c.posted_at <= s.posted_at + make_interval(secs => CAST(:window_seconds AS integer))
+      JOIN payout x
+        ON x.counterparty_ref = s.counterparty_ref
+       AND x.currency = s.currency
+       AND x.amount_minor = s.amount_minor
+       AND x.posted_at >= s.posted_at - make_interval(secs => CAST(:window_seconds AS integer))
+       AND x.posted_at <= s.posted_at + make_interval(secs => CAST(:window_seconds AS integer))
+),
+-- Each with the payout just before it. lag reads one row back, so the cost stays in
+-- proportion to the payouts, however many share a window.
+paired AS (
+    SELECT a.*,
+           lag(a.id) OVER by_time AS earlier_id,
+           lag(a.posted_at) OVER by_time AS earlier_at
+      FROM alike a
+    WINDOW by_time AS (ORDER BY a.posted_at, a.id)
 )
 SELECT c.id AS entry_id,
-       earlier.id AS related_entry_id,
+       c.earlier_id AS related_entry_id,
        jsonb_build_object(
            'debit_account_id', c.account_id,
            'counterparty_ref', c.counterparty_ref,
            'currency', c.currency,
            'amount_minor', c.amount_minor,
            'posted_at', c.posted_at,
-           'related_posted_at', earlier.posted_at,
-           'seconds_apart', extract(epoch FROM c.posted_at - earlier.posted_at)
+           'related_posted_at', c.earlier_at,
+           'seconds_apart', extract(epoch FROM c.posted_at - c.earlier_at)
        ) AS evidence
-  FROM candidate c
- CROSS JOIN LATERAL (
-    SELECT x.id, x.posted_at
-      FROM payout x
-     WHERE x.counterparty_ref = c.counterparty_ref
-       AND x.currency = c.currency
-       AND x.amount_minor = c.amount_minor
-       AND (x.posted_at, x.id) < (c.posted_at, c.id)
-       AND x.posted_at >= c.posted_at - make_interval(secs => CAST(:window_seconds AS integer))
-     ORDER BY x.posted_at DESC, x.id DESC
-     LIMIT 1
- ) AS earlier
- ORDER BY c.id
+  FROM subject s
+  -- The payouts the subject can be the twin of: itself, and those up to a window later.
+  JOIN paired c
+    ON c.posted_at >= s.posted_at
+   AND c.posted_at <= s.posted_at + make_interval(secs => CAST(:window_seconds AS integer))
+ WHERE c.earlier_at >= c.posted_at - make_interval(secs => CAST(:window_seconds AS integer))
