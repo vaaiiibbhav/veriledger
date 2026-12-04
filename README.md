@@ -57,7 +57,7 @@ A flag is advice. It never blocks, delays or reverses a posting, and nothing act
 | `DUPLICATE_PAYOUT` | it repeats an earlier payout: same account, counterparty, currency and amount, within the window | window 10 minutes |
 | `VELOCITY_SPIKE` | the hour that ends with it holds at least the minimum number of payouts from the account, and more than the multiple of the account's usual number per hour | window 1 hour, history 7 days, minimum 5, multiple 3 |
 
-Both ignore reversed payouts, and give the same flags whatever order events arrive in. An Isolation Forest also scores INR payouts, and flags those above the 99th percentile of its training scores. It trains in memory on the last 30 days, stays off below 256 payouts, and its quality is **not measured**.
+Both ignore reversed payouts, and miss no pair or spike because of the order events arrive in (see ADR-0006 for what order can still change). An Isolation Forest also scores INR payouts, and flags those above the 99th percentile of its training scores. Each payout is described by the account's payouts in the 30 days before it. The model trains in memory on the last 30 days, stays off below 256 payouts, and its quality is **not measured**.
 
 Change a threshold with the operator CLI, which uses the admin login. The change is audited, and every flag keeps the thresholds that raised it:
 
@@ -67,7 +67,7 @@ uv run --env-file .env python -m veriledger.ops set-threshold --rule VELOCITY_SP
 
 ### What the rules catch on planted data
 
-One [committed run](eval/runs/risk-rules-seed2026-8898a0d.json): seed 2026, 5,070 payouts planted on 153 accounts, at the starting thresholds.
+One [committed run](eval/runs/risk-rules-seed2026-ba63d1c.json) (the same counts as [the run for the first rule versions](eval/runs/risk-rules-seed2026-8898a0d.json)): seed 2026, 5,070 payouts planted on 153 accounts, at the starting thresholds.
 
 | Rule | Counted per | Planted positives caught | False positives | Precision | Recall |
 |---|---|---|---|---|---|
@@ -149,7 +149,7 @@ foreach ($n in 1, 2) {
 
 Errors are RFC 9457 problem documents with a stable `code` and a `trace_id` that also appears in the server log. Interactive documentation is at `/docs`.
 
-Authorisation is coarse: any write key can move money between any two accounts, and any read key can read any account and every risk flag. A payment is visible only to the client that created it. This suits synthetic, single-tenant data and nothing else. The server speaks plain HTTP and is meant to stay on 127.0.0.1.
+Authorisation is coarse: any write key can move money between any two accounts, and any read key can read any account and every risk flag. A payment is visible through `/v1/transactions` only to the client that created it, but any read key sees every flag, with the payment id, account, counterparty and amount in its evidence. This suits synthetic, single-tenant data and nothing else. The server speaks plain HTTP and is meant to stay on 127.0.0.1.
 
 The ledger is paged by line id, and risk flags by flag id. Ids are assigned when a row is written, not when it commits, so a reader that follows the newest rows can miss one that committed late.
 
@@ -215,7 +215,9 @@ The init script in `docker/postgres/initdb/` runs only when the data volume is e
 - **A reversal may name any payment.** Only original entries are checked against the payment they name. Nothing in the API posts reversals.
 - **A very large payout may not be flagged.** Neither rule looks at amounts, and the model does not score a value beyond its training range as more unusual than the extremes it trained on.
 - **Some payouts are never evaluated or scored.** A dead-lettered risk event gets no flags until it is replayed by hand, and a payout evaluated while the model is off or failing is not scored later.
-- **Rules cost more as an account's history grows.** Each evaluation reads all of the account's payouts. A large enough history would reach the 10 second statement timeout and dead-letter its risk events. How large has not been measured.
+- **Risk work grows with the data it reads.** A rule evaluation reads all of the account's payouts, scoring reads its last 30 days, and training reads every INR payout of the last 60 days into memory. All of it is linear, and tested on busy accounts with the least memory PostgreSQL allows, but where it reaches the 10 second statement timeout has not been measured.
+- **New accounts are flagged for days.** An account's time before its first payout counts as quiet history, so one that steadily makes five or more payouts an hour is flagged for about its first 57 hours (from the formula; not measured).
+- **What order can change.** No flag is missed because of commit order, but while older payouts are uncommitted a velocity flag can be raised that a later evaluation would not raise, and a duplicate flag can name a different earlier payout. Flags are never revised.
 - **"Advice only" is a property of the code.** The risk worker uses the same database role as posting. A test shows it writes only flags, but the role could do more.
 - **Flags cannot be closed.** Cases and dispositions come in M4.
 
