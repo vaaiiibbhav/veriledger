@@ -31,6 +31,11 @@ def accounts(app_engine: Engine, currency: str = "INR") -> tuple[UUID, UUID]:
         )
 
 
+def evaluate(conn: Connection, entry: UUID) -> int:
+    """What the risk worker does with the rules: find, then record. New flags only."""
+    return engine.record(conn, engine.find(conn, entry))
+
+
 def found_in_a_hurry(conn: Connection, code: RuleCode, entry: UUID) -> Found:
     """The rule's answer on this connection with a 1.5 s statement timeout, where the
     real one is 10 s, and the least working memory PostgreSQL allows: a plan whose cost
@@ -111,7 +116,7 @@ def flags_in_any_order(
         shuffler.shuffle(order)
         with app_engine.connect() as conn:
             for entry in order:
-                engine.evaluate(conn, entry)
+                evaluate(conn, entry)
             rows = conn.execute(FLAGS, {"code": code, "entries": list(entries)})
             results.append({(row.entry_id, row.related_entry_id) for row in rows})
             conn.rollback()

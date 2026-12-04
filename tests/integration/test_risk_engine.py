@@ -8,8 +8,8 @@ from uuid import UUID
 import pytest
 import seeding
 from ledger_sql import wait_for
-from risk_helpers import accounts, at
-from sqlalchemy import Connection, Engine, text
+from risk_helpers import accounts, at, evaluate
+from sqlalchemy import Connection, Engine, event, text
 from sqlalchemy.exc import NoResultFound
 
 from veriledger.risk import engine
@@ -39,7 +39,7 @@ def duplicate(admin_engine: Engine, app_engine: Engine) -> list[UUID]:
 def test_a_flag_records_what_raised_it(app_engine: Engine, duplicate: list[UUID]) -> None:
     first, second = duplicate
     with app_engine.begin() as conn:
-        assert engine.evaluate(conn, second) == 1
+        assert evaluate(conn, second) == 1
     [flag] = committed_flags(app_engine, duplicate)
     assert (flag.source, flag.rule_code, flag.rule_version, flag.anomaly_score) == (
         "RULE",
@@ -55,11 +55,11 @@ def test_evaluating_again_adds_nothing_and_changes_nothing(
     app_engine: Engine, duplicate: list[UUID]
 ) -> None:
     with app_engine.begin() as conn:
-        engine.evaluate(conn, duplicate[1])
+        evaluate(conn, duplicate[1])
     before = committed_flags(app_engine, duplicate)
     for entry in [*duplicate, *duplicate]:  # a redelivery, and the other entry of the pair
         with app_engine.begin() as conn:
-            assert engine.evaluate(conn, entry) == 0
+            assert evaluate(conn, entry) == 0
     assert committed_flags(app_engine, duplicate) == before
 
 
@@ -72,7 +72,7 @@ def test_without_the_unique_constraint_a_redelivery_flags_twice(
             "DROP CONSTRAINT uq_reconciliation_anomalies_rule_code"
         )
     )
-    assert [engine.evaluate(admin_conn, duplicate[1]) for _ in range(2)] == [1, 1]
+    assert [evaluate(admin_conn, duplicate[1]) for _ in range(2)] == [1, 1]
     assert len(flags(admin_conn, duplicate)) == 2
 
 
@@ -86,19 +86,59 @@ def test_two_workers_raising_the_same_flag_at_once_leave_one(
 ) -> None:
     def second_worker() -> int:
         with app_engine.begin() as conn:
-            return engine.evaluate(conn, duplicate[0])
+            return evaluate(conn, duplicate[0])
 
     def it_waits() -> bool:
         with app_engine.connect() as conn:
             return bool(conn.execute(WAITING_ON_A_TRANSACTION).scalar())
 
     with ThreadPoolExecutor(max_workers=1) as pool, app_engine.connect() as first:
-        assert engine.evaluate(first, duplicate[1]) == 1  # not committed yet
+        assert evaluate(first, duplicate[1]) == 1  # not committed yet
         other = pool.submit(second_worker)
         assert wait_for(it_waits)
         first.commit()
         assert other.result(timeout=20) == 0
     assert len(committed_flags(app_engine, duplicate)) == 1
+
+
+def test_flags_are_written_in_rule_and_entry_order_however_they_were_found(
+    app_engine: Engine, admin_engine: Engine
+) -> None:
+    """Two workers writing overlapping flags in the same order wait for each other; in
+    opposite orders they could deadlock. One statement per rule, not one per flag: in a
+    burst a single evaluation can raise thousands."""
+    pair = accounts(app_engine)
+    entries = seeding.seed(
+        admin_engine, [seeding.Payout(*pair, at(60 * n), amount_minor=500) for n in range(8)]
+    )
+    with app_engine.connect() as conn:
+        found = engine.find(conn, entries[0])
+    backwards = sorted(found, key=lambda flag: (flag.code, flag.entry_id), reverse=True)
+    inserts: list[str] = []
+
+    def count(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
+        if statement.startswith("INSERT INTO reconciliation_anomalies"):
+            inserts.append(statement)
+
+    event.listen(app_engine, "before_cursor_execute", count)
+    try:
+        with app_engine.begin() as conn:
+            assert engine.record(conn, backwards) == len(found) == 11  # 7 repeats, 4 spikes
+    finally:
+        event.remove(app_engine, "before_cursor_execute", count)
+    with app_engine.connect() as conn:
+        written = conn.execute(
+            text(
+                "SELECT rule_code, entry_id FROM reconciliation_anomalies "
+                "WHERE entry_id = ANY(:entries) ORDER BY id"
+            ),
+            {"entries": entries},
+        ).all()
+    rule_order = list(engine.RULES)
+    assert [tuple(row) for row in written] == sorted(
+        (tuple(row) for row in written), key=lambda row: (rule_order.index(row[0]), row[1])
+    )
+    assert len(inserts) == 2
 
 
 def test_the_thresholds_come_from_the_table(admin_conn: Connection, duplicate: list[UUID]) -> None:
@@ -108,7 +148,7 @@ def test_the_thresholds_come_from_the_table(admin_conn: Connection, duplicate: l
             "WHERE rule_code = 'DUPLICATE_PAYOUT'"
         )
     )
-    assert engine.evaluate(admin_conn, duplicate[1]) == 0
+    assert evaluate(admin_conn, duplicate[1]) == 0
 
 
 @pytest.mark.parametrize(
@@ -127,4 +167,4 @@ def test_a_missing_threshold_stops_the_evaluation_rather_than_being_guessed(
 ) -> None:
     admin_conn.execute(text(breakage))
     with pytest.raises(error):
-        engine.evaluate(admin_conn, duplicate[1])
+        evaluate(admin_conn, duplicate[1])

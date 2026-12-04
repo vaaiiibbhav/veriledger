@@ -4,7 +4,7 @@ records what the rules find.
 """
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
@@ -104,30 +104,61 @@ def matches(conn: Connection, code: RuleCode, params: Params, entry_id: UUID) ->
     return [Match(row.entry_id, row.related_entry_id, row.evidence) for row in rows]
 
 
-def evaluate(conn: Connection, entry_id: UUID) -> int:
-    """Run every rule for the entry and record what they find. A flag that exists
-    already is left as it is, so running this again changes nothing. Returns how many
-    flags are new."""
-    new = 0
-    for code, rule in RULES.items():
+@dataclass(frozen=True)
+class RuleFlag:
+    """A flag a rule raised, not yet written."""
+
+    code: RuleCode
+    entry_id: UUID
+    related_entry_id: UUID | None
+    evidence: dict[str, Any]
+
+
+# A statement binds at most 65,535 values, and a flag takes 6 of them.
+_FLAGS_PER_STATEMENT = 1_000
+
+
+def find(conn: Connection, entry_id: UUID) -> list[RuleFlag]:
+    """What every rule finds for the entry, with the thresholds that found it. Reads
+    only, so a caller can do slow work after this and before it writes anything."""
+    found = []
+    for code in RULES:
         params = load_params(conn, code)
-        # In rule order, then entry order, in every worker: two that raise the same flags
-        # wait for each other instead of deadlocking.
-        for match in matches(conn, code, params, entry_id):
+        evidence = {"params": asdict(params)}
+        found += [
+            RuleFlag(code, m.entry_id, m.related_entry_id, m.evidence | evidence)
+            for m in matches(conn, code, params, entry_id)
+        ]
+    return found
+
+
+def record(conn: Connection, flags: Sequence[RuleFlag]) -> int:
+    """Write the flags. One that exists already is left as it is, so writing again
+    changes nothing. Returns how many are new.
+
+    Always in rule order, then entry order: two workers writing the same flags then wait
+    for each other, where in opposite orders they could deadlock."""
+    rule_order = list(RULES)
+    ordered = sorted(flags, key=lambda flag: (rule_order.index(flag.code), flag.entry_id))
+    new = 0
+    for code in rule_order:
+        mine = [flag for flag in ordered if flag.code is code]
+        for start in range(0, len(mine), _FLAGS_PER_STATEMENT):
+            rows = [
+                {
+                    "source": FlagSource.RULE,
+                    "rule_code": code,
+                    "rule_version": RULES[code].version,
+                    "entry_id": flag.entry_id,
+                    "related_entry_id": flag.related_entry_id,
+                    "evidence": flag.evidence,
+                }
+                for flag in mine[start : start + _FLAGS_PER_STATEMENT]
+            ]
             added = conn.execute(
-                insert(Anomaly)
-                .values(
-                    source=FlagSource.RULE,
-                    rule_code=code,
-                    rule_version=rule.version,
-                    entry_id=match.entry_id,
-                    related_entry_id=match.related_entry_id,
-                    evidence=match.evidence | {"params": asdict(params)},
-                )
-                .on_conflict_do_nothing()
-                .returning(Anomaly.id)
-            ).first()
-            if added is not None:
+                insert(Anomaly).values(rows).on_conflict_do_nothing().returning(Anomaly.entry_id)
+            ).scalars()
+            for flagged in added:
                 new += 1
-                log.info("entry %s flagged by %s", match.entry_id, code)
+                log.info("entry %s flagged by %s", flagged, code)
     return new

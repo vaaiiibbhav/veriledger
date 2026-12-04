@@ -7,12 +7,11 @@ import pytest
 import seeding
 from api_helpers import bearer
 from fastapi.testclient import TestClient
-from risk_helpers import accounts, at
+from risk_helpers import accounts, at, evaluate
 from sqlalchemy import URL, Engine, text
 
 from veriledger.app import create_app
 from veriledger.config import Settings
-from veriledger.risk import engine
 
 SIGNALS = "/v1/risk/signals"
 
@@ -37,7 +36,7 @@ def flagged(admin_engine: Engine, app_engine: Engine) -> tuple[UUID, UUID, UUID]
     payouts = [seeding.Payout(*pair, at(s), amount_minor=500) for s in (0, 300)]
     first, second = seeding.seed(admin_engine, payouts)
     with app_engine.begin() as conn:
-        engine.evaluate(conn, second)
+        evaluate(conn, second)
         conn.execute(
             text(
                 "INSERT INTO reconciliation_anomalies (source, anomaly_score, entry_id, "

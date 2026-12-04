@@ -386,7 +386,8 @@ MODEL_FLAGS = text(
 
 def flag(app_engine: Engine, fitted: model.FittedModel, entry: UUID) -> bool:
     with app_engine.begin() as conn:
-        return model.flag_if_unusual(conn, fitted, entry)
+        found = model.score(conn, fitted, entry)
+        return found is not None and model.record(conn, found)
 
 
 def flags_of(app_engine: Engine, entry: UUID) -> list[Any]:

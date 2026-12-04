@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import version
 from statistics import quantiles
+from typing import Any
 from uuid import UUID
 
 from sklearn.ensemble import IsolationForest
@@ -267,36 +268,52 @@ def train(db: Engine, *, until: datetime) -> FittedModel | None:
     return FittedModel(forest, threshold, rows[0].posted_at, rows[-1].posted_at, len(rows))
 
 
-def flag_if_unusual(conn: Connection, fitted: FittedModel, entry_id: UUID) -> bool:
-    """True if this call added a model flag. An entry has at most one."""
+@dataclass(frozen=True)
+class ModelFlag:
+    """A model flag, scored but not yet written."""
+
+    entry_id: UUID
+    score: float
+    evidence: dict[str, Any]
+
+
+def score(conn: Connection, fitted: FittedModel, entry_id: UUID) -> ModelFlag | None:
+    """A flag if the entry is a payout the model covers and it scores above the
+    threshold. Reads only, so a caller can write its flags after this, all at once."""
     row = features_of(conn, entry_id)
     if row is None:
-        return False
-    [score] = scores_of(fitted.forest, [row.features])
-    if score <= fitted.threshold:
-        return False
+        return None
+    [found] = scores_of(fitted.forest, [row.features])
+    if found <= fitted.threshold:
+        return None
+    # Scores change with every refit, so a flag keeps all that produced its own.
+    evidence = {
+        "features": dict(zip(FEATURES, row.features, strict=True)),
+        "score": found,
+        "threshold": fitted.threshold,
+        "trained_from": fitted.trained_from.isoformat(),
+        "trained_to": fitted.trained_to.isoformat(),
+        "training_rows": fitted.rows,
+        "seed": SEED,
+        "features_version": FEATURES_VERSION,
+        "versions": {name: version(name) for name in ("scikit-learn", "numpy", "scipy")},
+    }
+    return ModelFlag(entry_id, found, evidence)
+
+
+def record(conn: Connection, flag: ModelFlag) -> bool:
+    """Write the flag. True if it is new: an entry has at most one model flag."""
     added = conn.execute(
         insert(Anomaly)
         .values(
             source=FlagSource.MODEL,
-            anomaly_score=score,
-            entry_id=entry_id,
-            # Scores change with every refit, so a flag keeps all that produced its own.
-            evidence={
-                "features": dict(zip(FEATURES, row.features, strict=True)),
-                "score": score,
-                "threshold": fitted.threshold,
-                "trained_from": fitted.trained_from.isoformat(),
-                "trained_to": fitted.trained_to.isoformat(),
-                "training_rows": fitted.rows,
-                "seed": SEED,
-                "features_version": FEATURES_VERSION,
-                "versions": {name: version(name) for name in ("scikit-learn", "numpy", "scipy")},
-            },
+            anomaly_score=flag.score,
+            entry_id=flag.entry_id,
+            evidence=flag.evidence,
         )
         .on_conflict_do_nothing()
         .returning(Anomaly.id)
     ).first()
     if added is not None:
-        log.info("entry %s flagged by the model, score %.4f", entry_id, score)
+        log.info("entry %s flagged by the model, score %.4f", flag.entry_id, flag.score)
     return added is not None

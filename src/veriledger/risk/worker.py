@@ -4,7 +4,9 @@ retried and then dead-lettered. A model that fails costs only its own flag. No p
 changes either way."""
 
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import TypeVar
 from uuid import UUID
 
 from sqlalchemy import Connection, Engine
@@ -17,6 +19,7 @@ from veriledger.risk import engine, model
 log = logging.getLogger(__name__)
 
 SYSTEM_ACTOR = "system:risk"
+T = TypeVar("T")
 
 
 class RiskHandler:
@@ -27,19 +30,35 @@ class RiskHandler:
 
     def __call__(self, conn: Connection, entry_id: UUID) -> None:
         set_actor(conn, SYSTEM_ACTOR)  # before the first write, which is audited
-        engine.evaluate(conn, entry_id)
+        # Everything slow first, and only reads. A flag written but not committed makes
+        # any other worker that writes it wait, so the writes come last, all together,
+        # just before the commit.
+        rule_flags = engine.find(conn, entry_id)
+        model_flag = self._score(conn, entry_id)
+        engine.record(conn, rule_flags)
+        if model_flag is not None:
+            self._guarded(conn, entry_id, lambda: model.record(conn, model_flag))
+
+    def _score(self, conn: Connection, entry_id: UUID) -> model.ModelFlag | None:
         if self.model is None:
-            return
+            return None
+        fitted = self.model
+        return self._guarded(conn, entry_id, lambda: model.score(conn, fitted, entry_id))
+
+    @staticmethod
+    def _guarded(conn: Connection, entry_id: UUID, step: Callable[[], T]) -> T | None:
+        """Run a model step in a savepoint: if it fails, even by breaking the
+        transaction, only the model's flag is lost."""
         try:
-            # A savepoint: if scoring breaks the transaction, only the score is lost.
             with conn.begin_nested():
-                model.flag_if_unusual(conn, self.model, entry_id)
+                return step()
         except Exception as error:  # advice about a posted payment: never worth a retry
             log.error(
                 "entry %s was not scored by the model; its rule flags are kept:\n%s",
                 entry_id,
                 describe(error),
             )
+            return None
 
     def retrain(self, db: Engine, *, until: datetime | None = None) -> bool:
         """Fit a new model from the ledger. If that fails, say so and keep the old one."""
