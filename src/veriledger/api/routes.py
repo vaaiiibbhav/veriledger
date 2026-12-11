@@ -18,7 +18,7 @@ from veriledger.intake.models import PaymentKind, PaymentTransaction
 from veriledger.intake.service import PaymentRequest, submit_payment
 from veriledger.ledger import errors, service
 from veriledger.ledger.models import Account, JournalEntry, JournalLine
-from veriledger.ledger.money import Money
+from veriledger.ledger.money import MAX_AMOUNT_MINOR, Money
 from veriledger.risk.models import Anomaly, RuleCode
 
 log = logging.getLogger(__name__)
@@ -79,7 +79,7 @@ class Submission(BaseModel):
     debit_account_id: UUID
     credit_account_id: UUID
     # Integer minor units: floats, strings and booleans are refused, not converted.
-    amount_minor: Annotated[int, Field(strict=True, gt=0, le=_BIGINT_MAX)]
+    amount_minor: Annotated[int, Field(strict=True, gt=0, le=MAX_AMOUNT_MINOR)]
     currency: Annotated[str, Field(strict=True, pattern=r"^[A-Z]{3}$")]
     counterparty_ref: Name | None = None
     description: Annotated[str, Field(strict=True, max_length=1000), AfterValidator(_printable)] = (

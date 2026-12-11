@@ -4,6 +4,9 @@ import re
 from dataclasses import dataclass
 
 MAX_MINOR = 2**63 - 1  # PostgreSQL BIGINT
+# The most one journal line or payment may carry (10 billion in a two-decimal currency).
+# A balance can then leave BIGINT's range only after more than nine million of them.
+MAX_AMOUNT_MINOR = 10**12
 
 
 @dataclass(frozen=True)

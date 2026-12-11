@@ -6,7 +6,7 @@ from sqlalchemy import Connection, Engine, text
 
 from veriledger.ledger import errors, service
 from veriledger.ledger.models import AccountType
-from veriledger.ledger.money import Money
+from veriledger.ledger.money import MAX_AMOUNT_MINOR, Money
 from veriledger.ledger.service import LineSpec, PostResult, credit, debit
 
 
@@ -126,6 +126,7 @@ def test_a_failed_posting_does_not_use_up_its_key(
         ("empty", errors.EntryTooShortError),
         ("one-line", errors.EntryTooShortError),
         ("wrong-currency", errors.AccountCurrencyMismatchError),
+        ("too-large", errors.AmountTooLargeError),
     ],
 )
 def test_rule_violations_surface_as_domain_errors(
@@ -141,6 +142,10 @@ def test_rule_violations_surface_as_domain_errors(
         "empty": (),
         "one-line": (debit(wallet, inr(1)),),
         "wrong-currency": (debit(wallet, usd), credit(sink, usd)),
+        "too-large": (
+            debit(sink, inr(MAX_AMOUNT_MINOR + 1)),
+            credit(wallet, inr(MAX_AMOUNT_MINOR + 1)),
+        ),
     }[shape]
     with pytest.raises(expected):
         post(app_engine, *lines)

@@ -301,6 +301,7 @@ def test_authentication_comes_before_field_validation(client: TestClient) -> Non
         {"amount_minor": 0},
         {"amount_minor": -1},
         {"amount_minor": 2**63},
+        {"amount_minor": 10**12 + 1},  # over the largest amount a payment may carry
         {"currency": "inr"},
         {"currency": "RUPEE"},
         {"kind": "REFUND"},

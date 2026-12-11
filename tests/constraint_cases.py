@@ -6,6 +6,7 @@ from uuid import UUID
 # (what differs from a valid payment, the constraint that refuses it)
 MALFORMED_PAYMENTS: list[tuple[dict[str, object], str]] = [
     ({"amount_minor": 0}, "ck_payment_transaction_amount_positive"),
+    ({"amount_minor": 10**12 + 1}, "ck_payment_transaction_amount_within_limit"),
     ({"kind": "PAYOUT"}, "ck_payment_transaction_payout_counterparty"),
     ({"client_id": " "}, "ck_payment_transaction_client_id_valid"),
     ({"external_ref": ""}, "ck_payment_transaction_external_ref_valid"),
