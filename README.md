@@ -7,15 +7,24 @@ A double-entry ledger with payment intake, reliable event delivery and advisory 
 ## How a payment flows
 
 ```mermaid
-flowchart LR
-    client([Client]) -- "POST /v1/transactions" --> api[API]
-    api -- "payment + outbox event,<br/>one transaction" --> pg[(PostgreSQL)]
-    relay[Relay] -- "claims events" --> pg
-    relay -- "event ids" --> redis[[Redis Streams]]
-    redis --> posting[Posting worker]
-    posting -- "journal entry + new state,<br/>one transaction" --> pg
-    redis --> risk[Risk worker]
-    risk -- "advisory flags" --> pg
+sequenceDiagram
+    participant C as Client
+    participant A as API
+    participant P as PostgreSQL
+    participant R as Relay
+    participant S as Redis Streams
+    participant W as Posting worker
+    participant K as Risk worker
+    C->>A: POST /v1/transactions
+    A->>P: payment ACCEPTED + outbox event (one transaction)
+    A-->>C: 202 Accepted
+    R->>P: claim unsent events
+    R->>S: event id
+    S->>W: event id
+    W->>P: journal entry + AWAITING_SETTLEMENT (one transaction)
+    R->>S: new entry's event id
+    S->>K: event id
+    K->>P: advisory flags, if any
 ```
 
 1. The API validates a payment, stores it as `ACCEPTED` and answers `202`. A trigger queues an outbox event in the same transaction.
