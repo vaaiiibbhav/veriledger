@@ -21,4 +21,7 @@ class Base(DeclarativeBase):
 
 def make_engine(url: URL) -> Engine:
     # connect_timeout bounds /ready (and every caller) when the database is unreachable.
-    return create_engine(url, pool_pre_ping=True, connect_args={"connect_timeout": 2})
+    # hide_parameters keeps bound values out of error messages and so out of logs.
+    return create_engine(
+        url, pool_pre_ping=True, hide_parameters=True, connect_args={"connect_timeout": 2}
+    )

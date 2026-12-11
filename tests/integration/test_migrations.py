@@ -6,13 +6,24 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from ledger_sql import credit, debit, inr, open_account, post, wait_for
+from ledger_sql import (
+    constraint_of,
+    credit,
+    debit,
+    inr,
+    insert_payment,
+    open_account,
+    post,
+    wait_for,
+)
 from sqlalchemy import Engine, text
+from sqlalchemy.exc import IntegrityError
 
 from veriledger.ledger import service
 
-# Functions with their source and grants, and every relation and column with its
-# grants: what a downgrade must put back exactly.
+# Functions with their source and grants; every relation and column with its type and
+# grants; triggers, constraints and indexes; and the app role's settings in this
+# database: what a downgrade must put back exactly.
 SCHEMA = text(
     """
     SELECT 'function ' || p.proname || ' ' || coalesce(p.proacl::text, '') || ' ' || p.prosrc
@@ -25,11 +36,32 @@ SCHEMA = text(
      WHERE n.nspname = 'public'
     UNION ALL
     SELECT 'column ' || c.relname || '.' || a.attname || ' '
+           || format_type(a.atttypid, a.atttypmod) || ' ' || a.attnotnull || ' '
            || array_to_string(ARRAY(SELECT unnest(a.attacl)::text ORDER BY 1), ',')
       FROM pg_attribute a
       JOIN pg_class c ON c.oid = a.attrelid
       JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped
+    UNION ALL
+    SELECT 'trigger ' || pg_get_triggerdef(t.oid) || ' ' || t.tgenabled::text
+      FROM pg_trigger t
+      JOIN pg_class c ON c.oid = t.tgrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public' AND NOT t.tgisinternal
+    UNION ALL
+    SELECT 'constraint ' || c.relname || ' ' || k.conname || ' ' || pg_get_constraintdef(k.oid)
+      FROM pg_constraint k
+      JOIN pg_class c ON c.oid = k.conrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public'
+    UNION ALL
+    SELECT 'index ' || indexdef FROM pg_indexes WHERE schemaname = 'public'
+    UNION ALL
+    SELECT 'app role setting ' || unnest(s.setconfig)
+      FROM pg_db_role_setting s
+      JOIN pg_roles r ON r.oid = s.setrole
+      JOIN pg_database d ON d.oid = s.setdatabase
+     WHERE r.rolname = 'veriledger_app' AND d.datname = current_database()
     """
 )
 
@@ -51,6 +83,9 @@ def test_each_downgrade_exactly_undoes_its_upgrade(
     revisions = [r.revision for r in ScriptDirectory.from_config(config).walk_revisions()][::-1]
 
     command.downgrade(config, "base")
+    # A setting can be set twice, so one left behind would appear on both sides of
+    # every comparison below.
+    assert not [line for line in schema(admin_engine) if line.startswith("app role setting")]
     previous = "base"
     for revision in revisions:
         before = schema(admin_engine)
@@ -86,20 +121,45 @@ def rebuild(
     return run
 
 
-@pytest.mark.parametrize("table", ["account", "journal_entry", "idempotency_key"])
+ADD_KEY = text(
+    "INSERT INTO api_key (id, client_id, secret_hash, scopes) "
+    "VALUES ('0123456789abcdef', 'tests', repeat('a', 64), ARRAY['read'])"
+)
+
+
+@pytest.mark.parametrize(
+    ("table", "revision"),
+    [
+        ("account", "0002"),
+        ("journal_entry", "0003"),
+        ("idempotency_key", "0004"),
+        ("audit_log", "0007"),
+        ("api_key", "0007"),
+        ("payment_transaction", "0008"),
+        ("outbox_events", "0009"),
+    ],
+)
 def test_downgrade_refuses_to_drop_rows_without_opting_in(
     alembic_config: Callable[..., Config],
     rebuild: Callable[..., None],
     admin_engine: Engine,
     app_engine: Engine,
     table: str,
+    revision: str,
 ) -> None:
-    """Each table's guard on its own: only `table` and the tables it needs hold rows."""
-    rebuild()
-    with app_engine.begin() as conn:
-        a, b = open_account(conn, allow_negative=True), open_account(conn, allow_negative=True)
-        if table == "journal_entry":
-            post(conn, [debit(a, 1), credit(b, 1)])  # an entry without a claim
+    """Each table's guard on its own: the schema stops at the revision that owns it, so
+    no later table's guard can answer first."""
+    rebuild(revision)
+    if table == "api_key":
+        with admin_engine.begin() as conn:
+            conn.execute(ADD_KEY)
+    else:
+        with app_engine.begin() as conn:
+            a, b = open_account(conn, allow_negative=True), open_account(conn, allow_negative=True)
+            if table == "journal_entry":
+                post(conn, [debit(a, 1), credit(b, 1)])  # an entry without a claim
+            if table in ("payment_transaction", "outbox_events"):
+                insert_payment(conn)  # from 0009 this also queues an event
     if table == "idempotency_key":
         service.post_entry(
             app_engine,
@@ -115,6 +175,44 @@ def test_downgrade_refuses_to_drop_rows_without_opting_in(
         command.downgrade(alembic_config(), "base")
 
     assert current_revisions(admin_engine) == head  # one transaction: nothing was dropped
+
+
+def test_an_allowed_downgrade_drops_payment_claims_and_keeps_ledger_claims(
+    alembic_config: Callable[..., Config],
+    rebuild: Callable[..., None],
+    admin_engine: Engine,
+    app_engine: Engine,
+) -> None:
+    """The old registry has no room for a payment claim, so removing one is part of
+    removing payments. The registry is append-only again afterwards."""
+    rebuild("0008")
+    with app_engine.begin() as conn:
+        a, b = open_account(conn, allow_negative=True), open_account(conn, allow_negative=True)
+        payment = insert_payment(conn)
+        conn.execute(
+            text(
+                "INSERT INTO idempotency_key (client_id, key, request_fingerprint, payment_id) "
+                "VALUES ('tests', 'payment', repeat('a', 64), :payment)"
+            ),
+            {"payment": payment},
+        )
+    service.post_entry(
+        app_engine,
+        client_id="tests",
+        idempotency_key="entry",
+        actor="tests",
+        description="kept",
+        lines=[service.debit(a, inr(1)), service.credit(b, inr(1))],
+    )
+
+    command.downgrade(alembic_config("allow_data_loss=true"), "0007")
+
+    with admin_engine.connect() as conn:
+        assert conn.execute(text("SELECT key FROM idempotency_key")).scalars().all() == ["entry"]
+        with pytest.raises(IntegrityError) as caught:
+            conn.execute(text("DELETE FROM idempotency_key"))
+    assert constraint_of(caught.value) == "ledger_immutable"
+    command.upgrade(alembic_config(), "head")
 
 
 def test_downgrade_sees_rows_committed_while_it_waits(

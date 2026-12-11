@@ -6,10 +6,46 @@ from sqlalchemy import Engine, text
 # timestamps and transaction ids are left out: the server sets them.
 INSERTABLE: dict[str, frozenset[str]] = {
     "account": frozenset({"code", "name", "type", "currency", "allow_negative"}),
-    "idempotency_key": frozenset({"client_id", "key", "request_fingerprint", "entry_id"}),
-    "journal_entry": frozenset({"id", "description", "actor", "reverses_entry_id"}),
+    "api_key": frozenset(),
+    "audit_log": frozenset(),
+    "idempotency_key": frozenset(
+        {"client_id", "key", "request_fingerprint", "entry_id", "payment_id"}
+    ),
+    "journal_entry": frozenset(
+        {"id", "description", "actor", "reverses_entry_id", "transaction_id"}
+    ),
     "journal_line": frozenset({"entry_id", "account_id", "currency", "direction", "amount_minor"}),
+    "outbox_events": frozenset(),
+    "payment_transaction": frozenset(
+        {
+            "id",
+            "client_id",
+            "external_ref",
+            "kind",
+            "debit_account_id",
+            "credit_account_id",
+            "currency",
+            "amount_minor",
+            "counterparty_ref",
+            "description",
+            "actor",
+        }
+    ),
     "v_account_balance": frozenset(),
+}
+# relation -> the columns the app may update. Everything else is read-only to it.
+UPDATABLE: dict[str, frozenset[str]] = {
+    "outbox_events": frozenset(
+        {
+            "published_at",
+            "publish_count",
+            "attempts",
+            "processed_at",
+            "dead_lettered_at",
+            "last_error",
+        }
+    ),
+    "payment_transaction": frozenset({"state", "error_code"}),
 }
 # Table-wide privileges the app role must hold on no relation (MAINTAIN is new in PostgreSQL 17).
 NEVER = ("DELETE", "TRUNCATE", "TRIGGER", "MAINTAIN")
@@ -49,6 +85,10 @@ def test_app_role_column_privileges_are_exactly_as_specified(app_engine: Engine)
         assert names, f"{relation} does not exist"
         assert insertable <= names, f"{relation} has no column {insertable - names}"
         expected |= {(relation, col, "INSERT") for col in insertable}
+    for relation, updatable in UPDATABLE.items():
+        names = {col for rel, col in columns if rel == relation}
+        assert updatable <= names, f"{relation} has no column {updatable - names}"
+        expected |= {(relation, col, "UPDATE") for col in updatable}
 
     assert held == expected
 

@@ -7,7 +7,10 @@ from veriledger.app import create_app
 from veriledger.config import Settings
 
 # Port 1 on loopback: nothing listens there, so every connection attempt fails.
-UNREACHABLE = Settings(database_url=make_url("postgresql+psycopg://nobody:x@127.0.0.1:1/none"))
+UNREACHABLE = Settings(
+    database_url=make_url("postgresql+psycopg://nobody:x@127.0.0.1:1/none"),
+    redis_url="redis://127.0.0.1:1/0",
+)
 
 
 def test_health_is_ok_without_a_database() -> None:
