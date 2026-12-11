@@ -7,7 +7,7 @@ import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy.exc import OperationalError
 
-from veriledger.events.__main__ import serve
+from veriledger.events.loop import serve
 
 
 def test_an_outage_is_logged_and_survived(caplog: pytest.LogCaptureFixture) -> None:

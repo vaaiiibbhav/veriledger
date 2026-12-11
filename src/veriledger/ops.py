@@ -3,15 +3,18 @@
     python -m veriledger.ops create-key --client-id acme --scope read --scope transactions:write
     python -m veriledger.ops revoke-key --key-id 0123456789abcdef
     python -m veriledger.ops create-account --code CASH --name Cash --type ASSET --currency INR
+    python -m veriledger.ops set-threshold --rule VELOCITY_SPIKE --set min_count=8
 
-Key commands need the admin URL (ADR-0005). Accounts use the app URL.
+Key and threshold commands need the admin URL (ADR-0005). Accounts use the app URL.
 """
 
 import argparse
+import json
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
-from sqlalchemy import Engine, func, insert, update
+from sqlalchemy import Engine, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
 from veriledger.api.auth import SCOPES, new_key
@@ -21,6 +24,8 @@ from veriledger.config import ConfigError, require_database_url
 from veriledger.db import make_engine
 from veriledger.ledger import errors, service
 from veriledger.ledger.models import AccountType
+from veriledger.risk.engine import parse_params
+from veriledger.risk.models import RiskRuleConfig, RuleCode
 
 ACTOR = "ops-cli"
 ADMIN_URL = "VERILEDGER_MIGRATIONS_DATABASE_URL"
@@ -51,6 +56,39 @@ def revoke_key(admin_engine: Engine, key_id: str) -> bool:
             .returning(ApiKey.id)
         ).first()
     return revoked is not None
+
+
+def set_thresholds(
+    admin_engine: Engine, code: RuleCode, changes: Mapping[str, object]
+) -> dict[str, Any]:
+    """Change some of a rule's thresholds and keep the rest. ValueError, and nothing
+    written, unless the result is a valid set."""
+    this_rule = RiskRuleConfig.rule_code == code
+    with admin_engine.begin() as conn:
+        set_actor(conn, ACTOR)
+        current: dict[str, Any] = conn.execute(
+            select(RiskRuleConfig.params).where(this_rule).with_for_update()
+        ).scalar_one()
+        updated = current | dict(changes)
+        parse_params(code, updated)
+        conn.execute(update(RiskRuleConfig).where(this_rule).values(params=updated))
+    return updated
+
+
+def _set_threshold(engine: Engine, args: argparse.Namespace) -> int:
+    updated = set_thresholds(engine, RuleCode(args.rule), dict(args.set))
+    sys.stdout.write(json.dumps(updated) + "\n")
+    return 0
+
+
+def _assignment(value: str) -> tuple[str, object]:
+    name, equals, number = value.partition("=")
+    if equals:
+        try:
+            return name, json.loads(number)
+        except json.JSONDecodeError:
+            pass
+    raise argparse.ArgumentTypeError(f"expected NAME=NUMBER, not {value!r}")
 
 
 def _create_key(engine: Engine, args: argparse.Namespace) -> int:
@@ -91,6 +129,13 @@ def _parser() -> argparse.ArgumentParser:
     revoke = commands.add_parser("revoke-key", help="revoke an API key")
     revoke.add_argument("--key-id", required=True)
     revoke.set_defaults(run=_revoke_key, url=ADMIN_URL)
+
+    threshold = commands.add_parser("set-threshold", help="change a risk rule's thresholds")
+    threshold.add_argument("--rule", choices=[c.value for c in RuleCode], required=True)
+    threshold.add_argument(
+        "--set", type=_assignment, action="append", required=True, metavar="NAME=NUMBER"
+    )
+    threshold.set_defaults(run=_set_threshold, url=ADMIN_URL)
 
     account = commands.add_parser("create-account", help="create a ledger account")
     account.add_argument("--code", required=True)

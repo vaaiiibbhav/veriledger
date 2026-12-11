@@ -76,9 +76,9 @@ def test_without_the_trigger_a_payment_can_be_deleted(admin_conn: Connection) ->
 
 
 def test_the_truncate_guard_on_payments_works_by_itself(admin_conn: Connection) -> None:
-    """CASCADE also reaches the journal and the registry, whose own guards would hide
-    whether this one does anything. So they go first."""
-    for table in ("journal_entry", "journal_line", "idempotency_key"):
+    """CASCADE also reaches the journal, the registry and the risk flags, whose own
+    guards would hide whether this one does anything. So they go first."""
+    for table in ("journal_entry", "journal_line", "idempotency_key", "reconciliation_anomalies"):
         admin_conn.execute(text(f"DROP TRIGGER {table}_no_truncate ON {table}"))
     truncate = text("TRUNCATE payment_transaction CASCADE")
     with pytest.raises(IntegrityError) as caught, admin_conn.begin_nested():
@@ -246,3 +246,85 @@ def test_without_the_check_the_forbidden_row_is_stored(
 ) -> None:
     admin_conn.execute(text(f"ALTER TABLE {table} DROP CONSTRAINT {constraint}"))
     admin_conn.execute(text(statement))
+
+
+def duplicate_key(conn: Connection, table: str) -> None:
+    """Write a second row with the key of one that exists, and nothing else in common
+    with it that another unique rule would refuse."""
+    if table == "payment_transaction":
+        payment = insert_payment(conn)
+        # Its outbox event would be a second one for the payment, refused by the outbox's
+        # own rule, so triggers are off for it (the key is checked by an index, not one).
+        conn.execute(text("SET LOCAL session_replication_role = 'replica'"))
+        insert_payment(conn, id=payment)
+    elif table == "api_key":
+        key = new_row(conn, "api_key")
+        conn.execute(text("INSERT INTO api_key SELECT * FROM api_key WHERE id = :id"), {"id": key})
+    elif table == "risk_rule_config":
+        conn.execute(text("INSERT INTO risk_rule_config VALUES ('DUPLICATE_PAYOUT', '{}')"))
+    elif table == "outbox_events":
+        new_payment(conn)  # queues an event
+        conn.execute(
+            text(
+                "INSERT INTO outbox_events (id, topic, aggregate_id) OVERRIDING SYSTEM VALUE "
+                "SELECT id, topic, gen_random_uuid() FROM outbox_events "
+                "ORDER BY id DESC LIMIT 1"
+            )
+        )
+    elif table == "audit_log":
+        conn.execute(
+            text(
+                "INSERT INTO audit_log OVERRIDING SYSTEM VALUE "
+                "SELECT * FROM audit_log ORDER BY id DESC LIMIT 1"
+            )
+        )
+    else:  # a model flag and a rule flag on one entry, under one id
+        entry = new_row(conn, "journal_entry")
+        run_checks_now(conn)
+        conn.execute(text("SET CONSTRAINTS ALL DEFERRED"))
+        for source, code, version, score in (
+            ("MODEL", None, None, 0.5),
+            ("RULE", "DUPLICATE_PAYOUT", 1, None),
+        ):
+            conn.execute(
+                text(
+                    "INSERT INTO reconciliation_anomalies (id, source, rule_code, rule_version, "
+                    "anomaly_score, entry_id, evidence) OVERRIDING SYSTEM VALUE "
+                    "VALUES (-1, :source, :code, :version, :score, :entry, '{}')"
+                ),
+                {
+                    "source": source,
+                    "code": code,
+                    "version": version,
+                    "score": score,
+                    "entry": entry,
+                },
+            )
+
+
+M2_PRIMARY_KEYS = [
+    "audit_log",
+    "api_key",
+    "payment_transaction",
+    "outbox_events",
+    "reconciliation_anomalies",
+    "risk_rule_config",
+]
+
+
+@pytest.mark.parametrize("table", M2_PRIMARY_KEYS)
+def test_each_primary_key_refuses_a_second_row_with_its_key(
+    admin_conn: Connection, table: str
+) -> None:
+    with pytest.raises(IntegrityError) as caught:
+        duplicate_key(admin_conn, table)
+    assert constraint_of(caught.value) == f"pk_{table}"
+
+
+@pytest.mark.parametrize("table", M2_PRIMARY_KEYS)
+def test_without_its_primary_key_a_table_takes_two_rows_with_one_key(
+    admin_conn: Connection, table: str
+) -> None:
+    # CASCADE also drops the foreign keys that point at it, in this transaction only.
+    admin_conn.execute(text(f"ALTER TABLE {table} DROP CONSTRAINT pk_{table} CASCADE"))
+    duplicate_key(admin_conn, table)

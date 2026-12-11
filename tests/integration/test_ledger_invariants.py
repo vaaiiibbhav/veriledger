@@ -562,14 +562,14 @@ def test_without_the_check_constraint_a_bad_value_is_accepted(
     run_checks_now(admin_conn)
 
 
-TRUNCATE_GUARDED = ("journal_entry", "journal_line", "idempotency_key")
+TRUNCATE_GUARDED = ("journal_entry", "journal_line", "idempotency_key", "reconciliation_anomalies")
 
 
 @pytest.mark.parametrize("kept", TRUNCATE_GUARDED)
 def test_each_truncate_trigger_holds_on_its_own(
     app_engine: Engine, admin_conn: Connection, pair: tuple[UUID, UUID], kept: str
 ) -> None:
-    """TRUNCATE ... CASCADE reaches all three tables, so a test must keep one at a time."""
+    """TRUNCATE ... CASCADE reaches all of these tables, so a test must keep one at a time."""
     committed_entry(app_engine, transfer(pair))
     for table in set(TRUNCATE_GUARDED) - {kept}:
         admin_conn.execute(text(f"DROP TRIGGER {table}_no_truncate ON {table}"))
