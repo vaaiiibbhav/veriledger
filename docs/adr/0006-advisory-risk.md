@@ -46,7 +46,7 @@ After a payment is posted, VeriLedger should point a person at postings worth a 
 
 ## Consequences
 - **Not a database boundary.** The risk worker uses the same app role as posting. A test shows that the handler writes only flags and their audit rows, but the role could do more.
-- **Scores change after a refit.** So each model flag stores its features, score, threshold, training range, row count, seed and library versions.
+- **Scores change after a refit.** So each model flag stores its features, score, threshold, training range, row count, seed and the versions of scikit-learn, NumPy and SciPy, since any of the three can change a score.
 - **No backfill.** A payout evaluated while the model is off or failing gets no model score later.
 - **Only committed data is seen.** The two-sided search means no pair or spike is missed because of commit order, as long as every event is processed; a dead-lettered event is not, until it is replayed. What is flagged can still differ: while an older payout is uncommitted, a velocity evaluation sees a smaller baseline and can flag what a later one would not, and a duplicate flag can name a different earlier payout than it would once all are committed. Flags are never revised. The model's features have no such guarantee: an earlier payout that commits late is missing from them.
 - **A reversal does not remove a flag.** Later evaluations ignore the reversed payout.
