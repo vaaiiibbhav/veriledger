@@ -84,4 +84,4 @@ Option A is simpler and would be correct. Option B was chosen by the repository 
 - A second consumer group on one stream would need a processed marker per group, instead of one `processed_at` per event.
 - The app role can edit delivery columns, so a compromised app process could mark an event processed. The payment guards still hold. This is the trust boundary [ADR-0003](0003-ledger-enforcement.md) states.
 - Replaying a dead letter is a manual admin action. A `FAILED` payment is final: the client submits it again under a new `external_ref`.
-- The outbox only grows. One end-to-end run is committed ([benchmark](../../eval/runs/benchmark-eda7c07.json)); the relay's own latency is not measured.
+- The outbox only grows. One end-to-end run is committed ([benchmark](../../eval/runs/benchmark-b3a5a34.json)); the relay's own latency is not measured.

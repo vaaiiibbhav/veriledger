@@ -1,0 +1,201 @@
+{
+  "what_this_measures": "Whether the rules find the patterns this generator planted among its own traffic, including patterns they are expected to miss or to flag wrongly. The ratios follow from that mix. This is not a measure of how the rules would do on real payments.",
+  "run": {
+    "seed": 2026,
+    "git_commit": "e4571bb3fdcc7ae34dcfc3effb52615d2dcc9c47",
+    "date": "2026-12-12",
+    "python": "3.13.18",
+    "postgresql": "17.12 (Debian 17.12-1.pgdg13+1)"
+  },
+  "thresholds": "As loaded from risk_rule_config. Nothing was tuned on any seed.",
+  "rules": {
+    "DUPLICATE_PAYOUT": {
+      "version": 1,
+      "params": {
+        "window_seconds": 600
+      },
+      "counted_per": "payout",
+      "positives": 24,
+      "tp": 20,
+      "fp": 5,
+      "fn": 4,
+      "precision": 0.8,
+      "recall": 0.8333
+    },
+    "VELOCITY_SPIKE": {
+      "version": 2,
+      "params": {
+        "window_seconds": 3600,
+        "history_seconds": 604800,
+        "min_count": 5,
+        "multiplier": 3.0
+      },
+      "counted_per": "account",
+      "positives": 29,
+      "tp": 25,
+      "fp": 5,
+      "fn": 4,
+      "precision": 0.8333,
+      "recall": 0.8621
+    }
+  },
+  "dataset": {
+    "accounts": 153,
+    "payouts": 5070
+  },
+  "cases": [
+    {
+      "kind": "ordinary account",
+      "accounts": 20,
+      "payouts": 375,
+      "planted_repeats": 0,
+      "payouts_flagged_as_repeats": 0,
+      "planted_spikes": 0,
+      "accounts_flagged_for_velocity": 0
+    },
+    {
+      "kind": "double submission",
+      "accounts": 20,
+      "payouts": 172,
+      "planted_repeats": 20,
+      "payouts_flagged_as_repeats": 20,
+      "planted_spikes": 0,
+      "accounts_flagged_for_velocity": 0
+    },
+    {
+      "kind": "delayed resubmission",
+      "accounts": 4,
+      "payouts": 35,
+      "planted_repeats": 4,
+      "payouts_flagged_as_repeats": 0,
+      "planted_spikes": 0,
+      "accounts_flagged_for_velocity": 0
+    },
+    {
+      "kind": "amount one paisa off",
+      "accounts": 10,
+      "payouts": 86,
+      "planted_repeats": 0,
+      "payouts_flagged_as_repeats": 0,
+      "planted_spikes": 0,
+      "accounts_flagged_for_velocity": 0
+    },
+    {
+      "kind": "same amount, other counterparty",
+      "accounts": 10,
+      "payouts": 93,
+      "planted_repeats": 0,
+      "payouts_flagged_as_repeats": 0,
+      "planted_spikes": 0,
+      "accounts_flagged_for_velocity": 0
+    },
+    {
+      "kind": "same payment a week later",
+      "accounts": 10,
+      "payouts": 83,
+      "planted_repeats": 0,
+      "payouts_flagged_as_repeats": 0,
+      "planted_spikes": 0,
+      "accounts_flagged_for_velocity": 0
+    },
+    {
+      "kind": "sent again after a reversal",
+      "accounts": 10,
+      "payouts": 89,
+      "planted_repeats": 0,
+      "payouts_flagged_as_repeats": 0,
+      "planted_spikes": 0,
+      "accounts_flagged_for_velocity": 0
+    },
+    {
+      "kind": "legitimate repeat order",
+      "accounts": 5,
+      "payouts": 35,
+      "planted_repeats": 0,
+      "payouts_flagged_as_repeats": 5,
+      "planted_spikes": 0,
+      "accounts_flagged_for_velocity": 0
+    },
+    {
+      "kind": "takeover burst",
+      "accounts": 15,
+      "payouts": 202,
+      "planted_repeats": 0,
+      "payouts_flagged_as_repeats": 0,
+      "planted_spikes": 15,
+      "accounts_flagged_for_velocity": 15
+    },
+    {
+      "kind": "burst on a busy account",
+      "accounts": 5,
+      "payouts": 906,
+      "planted_repeats": 0,
+      "payouts_flagged_as_repeats": 0,
+      "planted_spikes": 5,
+      "accounts_flagged_for_velocity": 5
+    },
+    {
+      "kind": "fraud burst from a new account",
+      "accounts": 5,
+      "payouts": 40,
+      "planted_repeats": 0,
+      "payouts_flagged_as_repeats": 0,
+      "planted_spikes": 5,
+      "accounts_flagged_for_velocity": 5
+    },
+    {
+      "kind": "new merchant's first day",
+      "accounts": 5,
+      "payouts": 32,
+      "planted_repeats": 0,
+      "payouts_flagged_as_repeats": 0,
+      "planted_spikes": 0,
+      "accounts_flagged_for_velocity": 5
+    },
+    {
+      "kind": "slow drain",
+      "accounts": 4,
+      "payouts": 52,
+      "planted_repeats": 0,
+      "payouts_flagged_as_repeats": 0,
+      "planted_spikes": 4,
+      "accounts_flagged_for_velocity": 0
+    },
+    {
+      "kind": "four in an hour",
+      "accounts": 10,
+      "payouts": 140,
+      "planted_repeats": 0,
+      "payouts_flagged_as_repeats": 0,
+      "planted_spikes": 0,
+      "accounts_flagged_for_velocity": 0
+    },
+    {
+      "kind": "five over ninety minutes",
+      "accounts": 10,
+      "payouts": 150,
+      "planted_repeats": 0,
+      "payouts_flagged_as_repeats": 0,
+      "planted_spikes": 0,
+      "accounts_flagged_for_velocity": 0
+    },
+    {
+      "kind": "busy account's ordinary hour",
+      "accounts": 5,
+      "payouts": 2555,
+      "planted_repeats": 0,
+      "payouts_flagged_as_repeats": 0,
+      "planted_spikes": 0,
+      "accounts_flagged_for_velocity": 0
+    },
+    {
+      "kind": "five with one reversed",
+      "accounts": 5,
+      "payouts": 25,
+      "planted_repeats": 0,
+      "payouts_flagged_as_repeats": 0,
+      "planted_spikes": 0,
+      "accounts_flagged_for_velocity": 0
+    }
+  ]
+}

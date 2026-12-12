@@ -1,0 +1,31 @@
+{
+  "what_this_measures": "It starts the API (one uvicorn process), the relay and the posting worker against the test database and Redis database 15, submits payments over HTTP from a few client threads, and waits until every payment has posted. It reports: - how many payments per second the API accepted, and how long each POST took; - how long each payment waited between being accepted and being posted (the payment's `created_at` to its journal entry's `posted_at`, both from the database clock). One posting worker runs, and every payment moves money out of one shared cash account, which each posting locks: postings run one at a time. The API accepts faster than that, so the wait before posting is mostly time in the queue, and grows with the number of payments. The risk worker is not started: it is advisory and off the posting path, though the relay still sends its events. All processes, Postgres and Redis share one machine, so the numbers describe that machine and nothing else.",
+  "run": {
+    "git_commit": "b3a5a34e0ecfba4d34c1ab79ef2426dcd4066eee",
+    "date": "2026-12-12",
+    "machine": "Windows 11, 16 CPUs",
+    "python": "3.13.18",
+    "postgresql": "17.12 (Debian 17.12-1.pgdg13+1)",
+    "payments": 2000,
+    "client_threads": 8,
+    "wallets": 50
+  },
+  "intake": {
+    "accepted_per_second": 183.8,
+    "post_latency": {
+      "p50_ms": 42.9,
+      "p95_ms": 53.0,
+      "p99_ms": 62.2,
+      "max_ms": 76.9
+    }
+  },
+  "posting": {
+    "posted_per_second": 56.7,
+    "accept_to_posted": {
+      "p50_ms": 13383.4,
+      "p95_ms": 22996.0,
+      "p99_ms": 23938.1,
+      "max_ms": 24135.8
+    }
+  }
+}
