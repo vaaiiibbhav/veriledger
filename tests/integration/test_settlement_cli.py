@@ -25,21 +25,22 @@ def cli(monkeypatch: pytest.MonkeyPatch, app_test_url: URL, admin_test_url: URL)
         monkeypatch.setenv(name, url.render_as_string(hide_password=False))
 
 
-def create_account(capsys: pytest.CaptureFixture[str], kind: str, *flags: str) -> UUID:
-    command = ["create-account", "--code", f"CLI-{uuid4()}", "--name", "Bank"]
+def create_account(capsys: pytest.CaptureFixture[str], kind: str, *flags: str) -> tuple[UUID, str]:
+    code = f"CLI-{uuid4()}"
+    command = ["create-account", "--code", code, "--name", "Bank"]
     command += ["--type", kind, "--currency", "INR", *flags]
     assert ops.main(command) == 0
-    return UUID(capsys.readouterr().out.strip())
+    return UUID(capsys.readouterr().out.strip()), code
 
 
-def set_terms(account: UUID, fee_account: UUID, tolerance: int) -> int:
+def set_terms(account: str, fee_account: str, tolerance: int) -> int:
     return ops.main(
         [
             "set-settlement-terms",
             "--account",
-            str(account),
+            account,
             "--fee-account",
-            str(fee_account),
+            fee_account,
             "--fee-tolerance-minor",
             str(tolerance),
             "--settle-within-days",
@@ -51,12 +52,12 @@ def set_terms(account: UUID, fee_account: UUID, tolerance: int) -> int:
 def test_an_external_account_and_its_terms_are_set_up_from_the_cli(
     cli: None, app_engine: Engine, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    account = create_account(capsys, "ASSET", "--settles-externally", "--allow-negative")
-    fee_account = create_account(capsys, "EXPENSE", "--allow-negative")
+    account, code = create_account(capsys, "ASSET", "--settles-externally", "--allow-negative")
+    fee_account, fee_code = create_account(capsys, "EXPENSE", "--allow-negative")
 
-    assert set_terms(account, fee_account, 300) == 0
+    assert set_terms(code, fee_code, 300) == 0
     assert json.loads(capsys.readouterr().out)["fee_tolerance_minor"] == 300
-    assert set_terms(account, fee_account, 400) == 0  # a change replaces the terms
+    assert set_terms(code, fee_code, 400) == 0  # a change replaces the terms
     capsys.readouterr()
 
     with app_engine.connect() as conn:
@@ -81,19 +82,27 @@ def test_an_external_account_and_its_terms_are_set_up_from_the_cli(
 def test_terms_for_an_internal_account_are_refused(
     cli: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    account = create_account(capsys, "ASSET")
-    fee_account = create_account(capsys, "EXPENSE")
-    assert set_terms(account, fee_account, 300) == 1
+    _, code = create_account(capsys, "ASSET")
+    _, fee_code = create_account(capsys, "EXPENSE")
+    assert set_terms(code, fee_code, 300) == 1
     assert "settlement_terms_accounts" in capsys.readouterr().err
+
+
+def test_terms_for_an_unknown_account_are_refused(
+    cli: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, fee_code = create_account(capsys, "EXPENSE")
+    assert set_terms(f"NOPE-{uuid4()}", fee_code, 300) == 1
+    assert "ACCOUNT_NOT_FOUND" in capsys.readouterr().err
 
 
 def test_setting_terms_needs_the_admin_login(
     cli: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    account = create_account(capsys, "ASSET", "--settles-externally")
-    fee_account = create_account(capsys, "EXPENSE")
+    _, code = create_account(capsys, "ASSET", "--settles-externally")
+    _, fee_code = create_account(capsys, "EXPENSE")
     monkeypatch.delenv("VERILEDGER_MIGRATIONS_DATABASE_URL")
-    assert set_terms(account, fee_account, 300) == 1
+    assert set_terms(code, fee_code, 300) == 1
     assert "VERILEDGER_MIGRATIONS_DATABASE_URL" in capsys.readouterr().err
 
 
@@ -159,7 +168,7 @@ def test_a_bad_file_is_refused_without_repeating_its_content(
 def test_an_import_for_an_account_without_terms_is_refused(
     cli: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    account = create_account(capsys, "ASSET")
+    account, _ = create_account(capsys, "ASSET")
     path = tmp_path / "settlement.csv"
     path.write_bytes(settlement_file([]))
     assert import_file(Bank(account, account), path, date(2026, 12, 1)) == 1

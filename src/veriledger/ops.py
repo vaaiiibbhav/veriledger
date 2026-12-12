@@ -4,8 +4,8 @@
     python -m veriledger.ops revoke-key --key-id 0123456789abcdef
     python -m veriledger.ops create-account --code CASH --name Cash --type ASSET --currency INR
     python -m veriledger.ops set-threshold --rule VELOCITY_SPIKE --set min_count=8
-    python -m veriledger.ops set-settlement-terms --account <id> --fee-account <id> \
-        --fee-tolerance-minor 500 --settle-within-days 2
+    python -m veriledger.ops set-settlement-terms --account DEMO-BANK \
+        --fee-account DEMO-BANK-FEES --fee-tolerance-minor 500 --settle-within-days 2
 
 Key, threshold and settlement-terms commands need the admin URL (ADR-0005, ADR-0008).
 Accounts use the app URL.
@@ -16,7 +16,6 @@ import json
 import sys
 from collections.abc import Mapping, Sequence
 from typing import Any
-from uuid import UUID
 
 from sqlalchemy import Engine, func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -85,42 +84,53 @@ def set_thresholds(
 def set_settlement_terms(
     admin_engine: Engine,
     *,
-    account_id: UUID,
-    fee_account_id: UUID,
+    account: str,
+    fee_account: str,
     fee_tolerance_minor: int,
     settle_within_days: int,
 ) -> dict[str, Any]:
-    """Create or replace an external account's settlement terms. A change waits for any
-    import or run on the account to finish, since those lock the terms row."""
-    terms = {
-        "fee_account_id": fee_account_id,
+    """Create or replace an external account's settlement terms; accounts are named by
+    code. A change waits for any import or run on the account, which lock the terms."""
+    with domain_errors(), admin_engine.begin() as conn:
+        set_actor(conn, ACTOR)
+        found = {
+            row.code: row
+            for row in conn.execute(
+                select(Account.code, Account.id, Account.currency).where(
+                    Account.code.in_([account, fee_account])
+                )
+            )
+        }
+        if account not in found or fee_account not in found:
+            raise errors.AccountNotFoundError
+        terms = {
+            "fee_account_id": found[fee_account].id,
+            "fee_tolerance_minor": fee_tolerance_minor,
+            "settle_within_days": settle_within_days,
+        }
+        conn.execute(
+            pg_insert(SettlementTerms)
+            .values(account_id=found[account].id, currency=found[account].currency, **terms)
+            .on_conflict_do_update(index_elements=["account_id"], set_=terms)
+        )
+    return {
+        "account": account,
+        "fee_account": fee_account,
+        "currency": found[account].currency,
         "fee_tolerance_minor": fee_tolerance_minor,
         "settle_within_days": settle_within_days,
     }
-    with domain_errors(), admin_engine.begin() as conn:
-        set_actor(conn, ACTOR)
-        currency = conn.execute(
-            select(Account.currency).where(Account.id == account_id)
-        ).scalar_one_or_none()
-        if currency is None:
-            raise errors.AccountNotFoundError
-        conn.execute(
-            pg_insert(SettlementTerms)
-            .values(account_id=account_id, currency=currency, **terms)
-            .on_conflict_do_update(index_elements=["account_id"], set_=terms)
-        )
-    return {"account_id": str(account_id), "currency": currency} | terms
 
 
 def _set_settlement_terms(engine: Engine, args: argparse.Namespace) -> int:
     terms = set_settlement_terms(
         engine,
-        account_id=args.account,
-        fee_account_id=args.fee_account,
+        account=args.account,
+        fee_account=args.fee_account,
         fee_tolerance_minor=args.fee_tolerance_minor,
         settle_within_days=args.settle_within_days,
     )
-    sys.stdout.write(json.dumps(terms, default=str) + "\n")
+    sys.stdout.write(json.dumps(terms) + "\n")
     return 0
 
 
@@ -199,8 +209,8 @@ def _parser() -> argparse.ArgumentParser:
     account.set_defaults(run=_create_account, url=APP_URL)
 
     terms = commands.add_parser("set-settlement-terms", help="set how an external account settles")
-    terms.add_argument("--account", type=UUID, required=True)
-    terms.add_argument("--fee-account", type=UUID, required=True)
+    terms.add_argument("--account", required=True, metavar="CODE")
+    terms.add_argument("--fee-account", required=True, metavar="CODE")
     terms.add_argument("--fee-tolerance-minor", type=int, required=True)
     terms.add_argument("--settle-within-days", type=int, required=True)
     terms.set_defaults(run=_set_settlement_terms, url=ADMIN_URL)
