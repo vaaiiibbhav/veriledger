@@ -23,6 +23,7 @@ from sqlalchemy import text as sql
 from sqlalchemy.orm import Mapped, mapped_column
 
 from veriledger.db import Base
+from veriledger.ledger.money import MAX_AMOUNT_MINOR
 
 
 class AccountType(enum.StrEnum):
@@ -91,6 +92,7 @@ class JournalLine(Base):
     __table_args__ = (
         ForeignKeyConstraint(["account_id", "currency"], ["account.id", "account.currency"]),
         CheckConstraint("amount_minor > 0", name="amount_positive"),
+        CheckConstraint(f"amount_minor <= {MAX_AMOUNT_MINOR}", name="amount_within_limit"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)

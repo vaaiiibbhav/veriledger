@@ -18,6 +18,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from veriledger.db import Base
+from veriledger.ledger.money import MAX_AMOUNT_MINOR
 
 
 class PaymentKind(enum.StrEnum):
@@ -43,6 +44,7 @@ class PaymentTransaction(Base):
         ForeignKeyConstraint(["credit_account_id", "currency"], ["account.id", "account.currency"]),
         UniqueConstraint("client_id", "external_ref"),
         CheckConstraint("amount_minor > 0", name="amount_positive"),
+        CheckConstraint(f"amount_minor <= {MAX_AMOUNT_MINOR}", name="amount_within_limit"),
         CheckConstraint("debit_account_id <> credit_account_id", name="distinct_accounts"),
         CheckConstraint(
             "kind <> 'PAYOUT' OR counterparty_ref IS NOT NULL", name="payout_counterparty"

@@ -79,7 +79,9 @@ class EntryRequest:
             ),
             "reverses": str(self.reverses_entry_id) if self.reverses_entry_id else None,
         }
-        if self.transaction_id is not None:  # added in M2: absent, old hashes still match
+        # Added in M2, and only when set, so old hashes still match. A reversal's payment
+        # is the original's, which "reverses" already names.
+        if self.transaction_id is not None and self.reverses_entry_id is None:
             fields["transaction"] = str(self.transaction_id)
         return fingerprint_of(fields)
 
@@ -236,16 +238,22 @@ def reverse_entry(
     description: str,
 ) -> PostResult:
     """Correct an entry by posting its mirror image. History is never edited."""
-    # A separate read is safe: committed lines can never change.
+    # A separate read is safe: committed entries and lines can never change.
     with engine.connect() as conn:
         original = conn.execute(select(JournalLine).where(JournalLine.entry_id == entry_id)).all()
+        payment = conn.execute(
+            select(JournalEntry.transaction_id).where(JournalEntry.id == entry_id)
+        ).scalar()
     if not original:
         raise errors.EntryNotFoundError
     mirror = tuple(
         LineSpec(row.account_id, _OPPOSITE[row.direction], Money(row.amount_minor, row.currency))
         for row in original
     )
-    request = EntryRequest(actor, description, mirror, reverses_entry_id=entry_id)
+    # The reversal names the original's payment: the database requires it.
+    request = EntryRequest(
+        actor, description, mirror, reverses_entry_id=entry_id, transaction_id=payment
+    )
     return _post(engine, client_id, idempotency_key, request)
 
 

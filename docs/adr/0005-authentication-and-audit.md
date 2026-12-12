@@ -16,7 +16,7 @@ M2 adds the first API that can move money. [ADR-0001](0001-postgres-truth-no-llm
 - Revoking sets `revoked_at`. The app role can only read the table.
 
 ### Operator CLI
-`python -m veriledger.ops` creates and revokes keys and creates accounts. API and worker code never import it. Account creation uses the app URL. Key commands, and from M2b threshold commands, need the admin URL. This widens the rule "the admin role runs migrations only".
+`python -m veriledger.ops` creates and revokes keys and creates accounts. API and worker code never import it. Account creation uses the app URL. Key and threshold commands need the admin URL. This widens the rule "the admin role runs migrations only" to one offline exception, run by hand: no API or worker code may use the admin login, and tests hold the real processes to that.
 
 ### Audit log
 - `audit_log` is written only by `SECURITY DEFINER` triggers: on accounts, journal entries and API keys, and, as their tables arrive, on payments, risk flags and rule configuration.
@@ -49,7 +49,7 @@ Set for the app role in each database by a migration: `lock_timeout` 5 s, `state
 Option B needs no new dependency and no password store, and revocation is immediate. It costs one database read per request and gives no expiry or delegation. Nothing needs either yet.
 
 ## Consequences
-- **Authorisation is coarse.** Any write key can move money between any two accounts. Any read key can read any account. A payment is visible only to the client that created it. Acceptable only for synthetic, single-tenant data.
+- **Authorisation is coarse.** Any write key can move money between any two accounts. Any read key can read any account and every risk flag, and a flag's evidence names the payment, account, counterparty and amount. Only `GET /v1/transactions/{id}` is limited to the client that created the payment. Acceptable only for synthetic, single-tenant data, and the reason `/v1` is not exposed publicly.
 - No expiry, rotation schedule, rate limiting or sign-in audit.
 - The API serves plain HTTP on 127.0.0.1. Anywhere else, a bearer key needs TLS in front of it.
 - The audit log only grows, and every audited insert writes one more row. The cost is not measured.

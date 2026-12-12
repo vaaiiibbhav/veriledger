@@ -111,8 +111,8 @@ BASELINE = "CAST(:multiplier AS numeric) * c.history_count"
 def test_without_a_zero_baseline_a_new_accounts_spike_is_missed(
     admin_engine: Engine, app_engine: Engine, pair: tuple[UUID, UUID]
 ) -> None:
-    """D8. Were the baseline an average over the rows of history, a new account would
-    have none: NULL, and `count > 3 * NULL` is never true."""
+    """The baseline is a count. Were it an average over the rows of history, a new
+    account would have none: NULL, and `count > 3 * NULL` is never true."""
     entries = seeding.seed(admin_engine, burst(pair))
     statement = engine.rule_sql(RULE)
     assert statement.count(BASELINE) == 1

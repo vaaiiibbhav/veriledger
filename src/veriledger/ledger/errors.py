@@ -66,6 +66,11 @@ class UnsupportedIsolationLevelError(LedgerError):
     message = "ledger postings must run at READ COMMITTED isolation"
 
 
+class AmountTooLargeError(LedgerError):
+    code = "AMOUNT_TOO_LARGE"
+    message = "an amount may be at most 10**12 minor units"
+
+
 class AccountNotFoundError(LedgerError):
     code = "ACCOUNT_NOT_FOUND"
     message = "account not found"
@@ -97,9 +102,12 @@ _BY_CONSTRAINT: dict[str, type[LedgerError]] = {
     "ledger_entry_min_lines": EntryTooShortError,
     "ledger_entry_sealed": EntrySealedError,
     "account_balance_sign": InsufficientFundsError,
+    "ck_journal_line_amount_within_limit": AmountTooLargeError,
+    "ck_payment_transaction_amount_within_limit": AmountTooLargeError,
     "ledger_reversal_mirror": InvalidReversalError,
     "ledger_reversal_of_reversal": InvalidReversalError,
     "ledger_reversal_same_transaction": InvalidReversalError,
+    "ledger_reversal_payment": InvalidReversalError,
     "uq_journal_entry_reverses_entry_id": AlreadyReversedError,
     "fk_journal_line_account_id_account": AccountCurrencyMismatchError,
     "uq_account_code": DuplicateAccountCodeError,

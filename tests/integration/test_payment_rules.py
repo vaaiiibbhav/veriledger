@@ -4,7 +4,7 @@ A payment is AWAITING_SETTLEMENT exactly when a matching journal entry exists; i
 leaves ACCEPTED once; and it has at most one original entry (C2).
 """
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -22,11 +22,15 @@ from ledger_sql import (
     new_payment,
     open_account,
     post,
+    redefine_check,
     run_checks_now,
     set_state,
 )
 from sqlalchemy import Connection, Engine, text
 from sqlalchemy.exc import IntegrityError, ProgrammingError
+
+from veriledger.ledger import service
+from veriledger.ledger.money import MAX_AMOUNT_MINOR
 
 
 def settle(conn: Connection, payment: Payment, lines: list[Line] | None = None) -> None:
@@ -279,6 +283,117 @@ def test_a_reversal_may_name_the_same_payment(app_engine: Engine, accepted: Paym
         set_state(conn, accepted.id, "AWAITING_SETTLEMENT")
     with app_engine.begin() as conn:
         post(conn, mirrored(accepted.lines), reverses=original, payment=accepted.id)
+
+
+def posted(app_engine: Engine, payment: Payment) -> UUID:
+    with app_engine.begin() as conn:
+        entry = post(conn, payment.lines, payment=payment.id)
+        set_state(conn, payment.id, "AWAITING_SETTLEMENT")
+    return entry
+
+
+@pytest.mark.parametrize("named", ["another payment", "no payment"])
+def test_a_reversal_names_the_payment_of_the_entry_it_reverses(
+    app_engine: Engine, accepted: Payment, named: str
+) -> None:
+    """Otherwise the money of one payment could move back under another's id, or under
+    none, and the payment's history would not show it."""
+    original = posted(app_engine, accepted)
+    with app_engine.begin() as conn:
+        other = new_payment(conn).id if named == "another payment" else None
+    with pytest.raises(IntegrityError) as caught, app_engine.begin() as conn:
+        post(conn, mirrored(accepted.lines), reverses=original, payment=other)
+    assert constraint_of(caught.value) == "ledger_reversal_payment"
+
+
+def test_a_reversal_of_an_entry_with_no_payment_names_none(
+    app_engine: Engine, accepted: Payment
+) -> None:
+    with app_engine.begin() as conn:
+        a, b = open_account(conn, allow_negative=True), open_account(conn, allow_negative=True)
+        original = post(conn, [debit(a, 3), credit(b, 3)])
+    with pytest.raises(IntegrityError) as caught, app_engine.begin() as conn:
+        post(conn, [credit(a, 3), debit(b, 3)], reverses=original, payment=accepted.id)
+    assert constraint_of(caught.value) == "ledger_reversal_payment"
+
+
+def test_without_its_rule_a_reversal_names_another_payment(
+    app_engine: Engine, admin_conn: Connection, accepted: Payment
+) -> None:
+    original = posted(app_engine, accepted)
+    other = new_payment(admin_conn).id
+    redefine_check(
+        admin_conn,
+        "IS DISTINCT FROM v_entry.transaction_id THEN",
+        "IS DISTINCT FROM v_entry.transaction_id AND false THEN",
+    )
+    post(admin_conn, mirrored(accepted.lines), reverses=original, payment=other)
+    run_checks_now(admin_conn)
+
+
+def test_reversing_through_the_service_keeps_the_payment(
+    app_engine: Engine, accepted: Payment
+) -> None:
+    original = posted(app_engine, accepted)
+    reversed_twice = [
+        service.reverse_entry(
+            app_engine,
+            client_id="tests",
+            idempotency_key=f"undo-{original}",
+            actor="tests",
+            entry_id=original,
+            description="refund",
+        )
+        for _ in range(2)
+    ]
+    assert [r.replayed for r in reversed_twice] == [False, True]
+    with app_engine.connect() as conn:
+        named = conn.execute(
+            text("SELECT transaction_id FROM journal_entry WHERE id = :id"),
+            {"id": reversed_twice[0].entry_id},
+        ).scalar_one()
+    assert named == accepted.id
+
+
+# --- the largest amount ----------------------------------------------------------------
+
+
+def test_a_line_may_carry_the_largest_amount_and_no_more(app_engine: Engine) -> None:
+    """One account needs over nine million such lines before its balance can leave
+    BIGINT's range."""
+    with app_engine.begin() as conn:
+        a, b = open_account(conn, allow_negative=True), open_account(conn, allow_negative=True)
+        post(conn, [debit(a, MAX_AMOUNT_MINOR), credit(b, MAX_AMOUNT_MINOR)])
+    too_much = MAX_AMOUNT_MINOR + 1
+    with pytest.raises(IntegrityError) as caught, app_engine.begin() as conn:
+        post(conn, [debit(a, too_much), credit(b, too_much)])
+    assert constraint_of(caught.value) == "ck_journal_line_amount_within_limit"
+
+
+def test_without_the_limit_a_line_carries_any_amount(admin_conn: Connection) -> None:
+    admin_conn.execute(
+        text("ALTER TABLE journal_line DROP CONSTRAINT ck_journal_line_amount_within_limit")
+    )
+    a, b = (
+        open_account(admin_conn, allow_negative=True),
+        open_account(admin_conn, allow_negative=True),
+    )
+    post(admin_conn, [debit(a, 2**62), credit(b, 2**62)])
+    run_checks_now(admin_conn)
+
+
+def test_the_limit_is_the_one_the_code_uses(app_engine: Engine) -> None:
+    with app_engine.connect() as conn:
+        definitions = set(
+            conn.execute(
+                text(
+                    "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname IN "
+                    "('ck_journal_line_amount_within_limit', "
+                    "'ck_payment_transaction_amount_within_limit')"
+                )
+            ).scalars()
+        )
+    assert definitions == {f"CHECK ((amount_minor <= '{MAX_AMOUNT_MINOR}'::bigint))"}
 
 
 # --- declared constraints ------------------------------------------------------------

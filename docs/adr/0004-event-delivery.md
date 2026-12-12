@@ -40,6 +40,12 @@ An unacked message is reclaimed with `XAUTOCLAIM`. An event is dead-lettered whe
 
 A business rejection, such as insufficient funds, is an outcome and not a failure. The posting rolls back, and a second transaction records `REJECTED` with the error code and closes the event.
 
+The posting worker writes as `system:posting` in the audit log, while the journal entry's actor is the client that asked for the payment: the entry records who moved the money, the log who wrote it.
+
+A database error that reaches a dead letter, `last_error` or the per-event log line is cut down to its primary message and constraint name. PostgreSQL quotes the whole failing row in a constraint error's detail, which SQLAlchemy's `hide_parameters` does not touch. Logs of outages and of 500s keep the full error, server-side.
+
+Ctrl+C is noticed within about a second and can land in the middle of a message. That attempt stays counted, and the message is reclaimed later. This has not been tested on Windows.
+
 ### Redelivery guards
 All three key on business identifiers, never on stream message ids:
 1. `outbox_events.processed_at`;
@@ -78,4 +84,4 @@ Option A is simpler and would be correct. Option B was chosen by the repository 
 - A second consumer group on one stream would need a processed marker per group, instead of one `processed_at` per event.
 - The app role can edit delivery columns, so a compromised app process could mark an event processed. The payment guards still hold. This is the trust boundary [ADR-0003](0003-ledger-enforcement.md) states.
 - Replaying a dead letter is a manual admin action. A `FAILED` payment is final: the client submits it again under a new `external_ref`.
-- The outbox only grows. Throughput and relay latency are not measured.
+- The outbox only grows. One end-to-end run is committed ([benchmark](../../eval/runs/benchmark-eda7c07.json)); the relay's own latency is not measured.

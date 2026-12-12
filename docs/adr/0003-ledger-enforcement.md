@@ -46,7 +46,7 @@ The registry is its own table, written in the same transaction as the entry, wit
 - **A database superuser** can disable or drop any of this. `veriledger_admin` runs migrations only (ADR-0002).
 - **Authorisation.** The database enforces double-entry, not who may move money. A compromised application role could open an account that allows negative balances and post balanced entries out of it.
 - **Idempotency is a property of the posting service.** The database does not require every entry to have a registry row, so SQL that bypasses the service can post without one.
-- **Overflow.** An account that allows negatives is never summed by the check, so lines can push its lifetime balance past BIGINT. Reading that account's balance, or the whole view, then fails until the lines are reversed. A protected account fails safe with the same error.
+- **Overflow.** An account that allows negatives is never summed by the check, so lines can push its lifetime balance past BIGINT. Reading that account's balance, or the whole view, then fails until the lines are reversed. A protected account fails safe with the same error. Since revision 0011 a line carries at most 10^12 minor units, so this takes more than nine million of the largest lines in one direction.
 - **Lock waits.** A transaction that runs its checks early and then sits idle holds its accounts' locks, and other postings to them wait. Session timeouts for the app role (`idle_in_transaction_session_timeout`, `lock_timeout`) belong with the M2 API.
 - **The app role can change its own session defaults** (`ALTER ROLE ... SET`). That can only make its own postings fail: the isolation guard refuses other levels, and the checks fix their own `search_path`.
 

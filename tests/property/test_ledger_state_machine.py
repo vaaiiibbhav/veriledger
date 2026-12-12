@@ -29,7 +29,7 @@ from sqlalchemy import Engine, text
 
 from veriledger.ledger import errors, service
 from veriledger.ledger.models import AccountType, Direction
-from veriledger.ledger.money import Money
+from veriledger.ledger.money import MAX_AMOUNT_MINOR, Money
 from veriledger.ledger.service import LineSpec, PostResult
 
 BUDGETS = {"dev": (20, 30), "ci": (200, 50)}  # (examples, steps per example)
@@ -64,7 +64,8 @@ class Accepted:
     lines: tuple[LineSpec, ...]
 
 
-amounts = st.one_of(st.integers(1, 100), st.integers(1, 10**12))
+# The largest amount leaves room for post_unbalanced's excess, which must test balance.
+amounts = st.one_of(st.integers(1, 100), st.integers(1, MAX_AMOUNT_MINOR - 100))
 
 
 class LedgerMachine(RuleBasedStateMachine):

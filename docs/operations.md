@@ -1,0 +1,102 @@
+# Running VeriLedger
+
+## Prerequisites
+
+- [uv](https://docs.astral.sh/uv/). It installs the pinned Python (3.13) itself.
+- Docker with Compose v2.
+
+## Local setup
+
+Copy `.env.example` to `.env` and replace every `change-me-*` password, using the same values inside the two database URLs. Then, one command per line (these also work in Windows PowerShell 5.1):
+
+```
+docker compose up -d --wait
+uv sync --locked
+uv run --env-file .env alembic upgrade head
+uv run --env-file .env pytest
+```
+
+Run each of these in its own terminal:
+
+```
+uv run --env-file .env uvicorn veriledger.app:create_app --factory --host 127.0.0.1 --port 8000
+uv run --env-file .env python -m veriledger.events relay
+uv run --env-file .env python -m veriledger.events posting
+uv run --env-file .env python -m veriledger.risk
+```
+
+Create two accounts and an API key. Each command prints the new id or token. The token is shown only once.
+
+```
+uv run --env-file .env python -m veriledger.ops create-account --code CASH --name Cash --type ASSET --currency INR
+uv run --env-file .env python -m veriledger.ops create-account --code WALLET-1 --name "Wallet 1" --type LIABILITY --currency INR
+uv run --env-file .env python -m veriledger.ops create-key --client-id demo --scope read --scope transactions:write
+```
+
+Deposit 500.00 in PowerShell, with your own ids and token:
+
+```
+$headers = @{ Authorization = "Bearer <token>"; "Idempotency-Key" = "deposit-1" }
+$body = @{ external_ref = "deposit-1"; kind = "PAYMENT"; debit_account_id = "<cash id>"; credit_account_id = "<wallet id>"; amount_minor = 50000; currency = "INR" } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/v1/transactions -Headers $headers -ContentType application/json -Body $body
+```
+
+To see a flag, pay the same payee the same amount twice. Once the deposit has posted, send two payouts, then read the flags:
+
+```
+foreach ($n in 1, 2) {
+  $headers = @{ Authorization = "Bearer <token>"; "Idempotency-Key" = "payout-$n" }
+  $body = @{ external_ref = "payout-$n"; kind = "PAYOUT"; debit_account_id = "<wallet id>"; credit_account_id = "<cash id>"; amount_minor = 1500; currency = "INR"; counterparty_ref = "vendor-7" } | ConvertTo-Json
+  Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/v1/transactions -Headers $headers -ContentType application/json -Body $body
+}
+(Invoke-RestMethod -Uri http://127.0.0.1:8000/v1/risk/signals -Headers @{ Authorization = "Bearer <token>" }).signals
+```
+
+## Operator CLI
+
+`python -m veriledger.ops` is run by hand and never imported by the API or the workers.
+
+| Command | Login |
+|---|---|
+| `create-account` | app |
+| `create-key --client-id <id> --scope <scope>...` | admin |
+| `revoke-key --key-id <id>` (the middle part of the token) | admin |
+| `set-threshold --rule <code> --set <name>=<value>` | admin |
+
+A threshold change is audited, and every flag keeps the thresholds that raised it:
+
+```
+uv run --env-file .env python -m veriledger.ops set-threshold --rule VELOCITY_SPIKE --set min_count=8
+```
+
+## Database roles
+
+| Role | Used by | Can |
+|---|---|---|
+| `veriledger_admin` | Alembic, the init script, the operator CLI's key and threshold commands (and tests, on the test database only) | everything (superuser) |
+| `veriledger_app` | API and workers, the operator CLI's account command | only what each migration grants. Not a superuser, owns nothing, cannot run DDL or disable triggers. Its sessions have lock, statement and idle timeouts |
+
+The init scripts in `docker/postgres/initdb/` run only when the data volume is empty. `docker compose down -v` resets it, deleting all local data.
+
+## Checks (all run in CI)
+
+```
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy
+uv run --env-file .env alembic check
+uv run --env-file .env pytest
+```
+
+CI also sets `VERILEDGER_PROPERTY_PROFILE=ci`, which gives the property suite its full budget.
+
+Tests rebuild the `veriledger_test` database from nothing on every run, and use and flush Redis database 15. Some start real API and worker processes, and kill some of them on purpose. Downgrading any other database refuses to drop tables that hold rows unless you pass `-x allow_data_loss=true`.
+
+## Measurements
+
+Both scripts use the test database, which the test suite leaves at the newest revision, and write to `eval/runs/` only from a clean working tree, so that each run names the commit it measured.
+
+```
+uv run --env-file .env python eval/risk_eval.py --seed 2026
+uv run --env-file .env python eval/benchmark.py
+```
