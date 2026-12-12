@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VeriLedger: live journal</title>
+<meta name="description" content="Synthetic payments posting into a double-entry ledger, as they happen.">
+<link rel="stylesheet" href="/demo/style.css">
+<script src="/demo/app.js" defer></script>
+</head>
+<body>
+<header class="masthead">
+  <h1>VeriLedger</h1>
+  <p class="lede">A live journal of payments posting into a double-entry ledger. A generator submits a synthetic payment through the real API every couple of minutes; workers post it, and the risk worker marks anything that looks unusual.</p>
+  <p class="status" id="status" role="status">Loading the journal…</p>
+</header>
+
+<main>
+  <div class="journal" id="journal" aria-live="polite">
+    <div class="columns" aria-hidden="true">
+      <span></span><span></span><span class="figure">Debit</span><span class="figure">Credit</span>
+    </div>
+  </div>
+</main>
+
+<footer class="colophon">
+  <p>All data is synthetic: no real money, people or accounts. Every entry balances because PostgreSQL refuses one that does not, whatever code sends it.</p>
+  <p>Read the <a href="https://github.com/vaaiiibbhav/veriledger">source code and design decisions</a>, or the <a href="/docs">API reference</a>.</p>
+</footer>
+</body>
+</html>

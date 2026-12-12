@@ -12,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from veriledger.api import metrics, problems, routes
 from veriledger.config import Settings, load_settings
 from veriledger.db import make_engine
+from veriledger.demo import routes as demo
 from veriledger.events import streams
 
 log = logging.getLogger(__name__)
@@ -34,6 +35,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(problems.BodyLimit)
     problems.install(app)
     app.include_router(routes.router)
+    if settings.demo_client_id:
+        app.include_router(demo.router(engine, settings.demo_client_id))
 
     # No key for these three: they carry no ledger data, and the server binds to
     # 127.0.0.1.

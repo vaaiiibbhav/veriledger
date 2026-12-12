@@ -1,0 +1,133 @@
+:root {
+  --paper: #eef3ea;
+  --rule: #b9cdb3;
+  --ink: #1d2b4f;
+  --red-ink: #b3261e;
+  --highlighter: #f2d45c;
+  --muted: #5b6b60;
+  --measure: 58rem;
+  font-family: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  font-size: 1.0625rem;
+  line-height: 1.5;
+  color: var(--ink);
+  background: var(--paper);
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+
+a { color: var(--ink); text-underline-offset: 0.2em; }
+a:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+
+.masthead, main, .colophon {
+  max-width: var(--measure);
+  margin: 0 auto;
+  padding: 0 1.25rem;
+}
+
+.masthead { padding-top: 3.5rem; }
+.masthead h1 {
+  margin: 0;
+  font-size: 2.75rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.1;
+}
+.lede { max-width: 38rem; margin: 0.75rem 0 0; font-size: 1.1875rem; }
+.status { margin: 1.5rem 0 0; color: var(--muted); font-size: 0.9375rem; }
+
+/* The journal: a ruled page with a date column, an account column and two figures. */
+.journal {
+  margin-top: 1.25rem;
+  border-top: 2px solid var(--ink);
+  --cols: 7.5rem 1fr 8rem 8rem;
+}
+.columns, .line, .head {
+  display: grid;
+  grid-template-columns: var(--cols);
+  column-gap: 1rem;
+}
+.columns {
+  padding: 0.35rem 0;
+  border-bottom: 1px solid var(--ink);
+  color: var(--muted);
+  font-size: 0.9375rem;
+}
+.columns span:nth-child(3), .line .figure:nth-of-type(2) { border-left: 1px solid var(--rule); }
+.figure { text-align: right; padding-right: 0.25rem; }
+
+.entry {
+  position: relative;
+  padding: 0.75rem 0 0.85rem;
+  border-bottom: 1px solid var(--rule);
+}
+.head { align-items: baseline; }
+.date { color: var(--muted); font-size: 0.9375rem; }
+.what { grid-column: 2 / -1; margin: 0; font-size: 1.0625rem; font-weight: 600; }
+
+.lines { margin-top: 0.2rem; }
+.line > :first-child { grid-column: 2; }
+.line.credit .account { padding-left: 2rem; }
+.unposted { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--red-ink); }
+
+.outcome { margin: 0.35rem 0 0 8.5rem; color: var(--muted); font-size: 0.9375rem; }
+.outcome.refused { color: var(--red-ink); }
+.outcome.waiting { font-style: italic; }
+
+/* A flag is marked the way a reviewer would: a highlighter stroke and a margin note. */
+.flagged .lines {
+  background: linear-gradient(transparent 8%, color-mix(in srgb, var(--highlighter) 65%, transparent) 8% 92%, transparent 92%);
+  margin-left: 8.5rem;
+}
+.flagged .line { grid-template-columns: 1fr 8rem 8rem; }
+.flagged .line > :first-child { grid-column: 1; }
+.note {
+  position: absolute;
+  top: 0.75rem;
+  left: calc(100% + 1.25rem);
+  width: 11rem;
+  padding-left: 0.75rem;
+  border-left: 3px solid var(--highlighter);
+  font-size: 0.875rem;
+  line-height: 1.35;
+  font-style: italic;
+}
+.note strong { display: block; font-style: normal; }
+.note span { display: block; margin-top: 0.2rem; }
+
+.empty { padding: 1.5rem 0; color: var(--muted); }
+
+.colophon { padding-top: 2rem; padding-bottom: 4rem; color: var(--muted); font-size: 0.9375rem; }
+.colophon p { max-width: 38rem; }
+
+/* A newly posted entry is marked once, then settles. */
+.fresh { animation: arrive 2.4s ease-out; }
+@keyframes arrive {
+  from { background-color: color-mix(in srgb, var(--highlighter) 35%, transparent); }
+  to { background-color: transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fresh { animation: none; }
+}
+
+/* Without room for the margin, the note sits under its entry. */
+@media (max-width: 86rem) {
+  .note { position: static; width: auto; margin: 0.5rem 0 0 8.5rem; }
+}
+@media (max-width: 40rem) {
+  :root { font-size: 1rem; }
+  .masthead { padding-top: 2rem; }
+  .masthead h1 { font-size: 2.25rem; }
+  .lede { font-size: 1.0625rem; }
+  .journal { --cols: 1fr 5rem 5rem; }
+  .line .account { font-size: 0.9375rem; }
+  .columns, .line { column-gap: 0.5rem; }
+  .columns span:first-child { display: none; }
+  .head { display: block; }
+  .date { display: block; }
+  .line > :first-child { grid-column: 1; }
+  .flagged .line { grid-template-columns: var(--cols); }
+  .line.credit .account { padding-left: 1rem; }
+  .outcome, .flagged .lines, .note { margin-left: 0; }
+}

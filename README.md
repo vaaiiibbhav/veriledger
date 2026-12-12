@@ -59,6 +59,7 @@ The application connects as a role that owns nothing and cannot run DDL. What th
 | Transactional outbox relayed to Redis Streams | No event is lost between commit and publish, and Redis holds nothing that cannot be rebuilt | [0004](docs/adr/0004-event-delivery.md) |
 | Hashed API keys and a trigger-written audit log | No password store or token library; the log records the database login, not what the app claims | [0005](docs/adr/0005-authentication-and-audit.md) |
 | Risk is advice, in its own process | A model can be wrong, so it may flag but never touch money | [0006](docs/adr/0006-advisory-risk.md) |
+| A public read-only page, not a public API | Visitors see real postings without a key that could move money | [0007](docs/adr/0007-deployment.md) |
 
 ## Results
 
@@ -92,7 +93,7 @@ uv run --env-file .env alembic upgrade head
 uv run --env-file .env pytest
 ```
 
-Starting the API and workers, creating accounts and keys, and sending payments: [docs/operations.md](docs/operations.md). Endpoints and errors: [docs/api.md](docs/api.md).
+Starting the API and workers, creating accounts and keys, sending payments, and deploying with `compose.prod.yaml`: [docs/operations.md](docs/operations.md). Endpoints and errors: [docs/api.md](docs/api.md).
 
 ## Limits
 
@@ -113,7 +114,9 @@ src/veriledger/intake/   payment submission
 src/veriledger/events/   outbox, relay, consumer loop, posting worker
 src/veriledger/api/      keys, routes, problem details, metrics
 src/veriledger/risk/     rule SQL, the model, the risk worker
+src/veriledger/demo/     the read-only demo page and its traffic generator
 migrations/              every schema rule, as Alembic revisions
+docker/                  database init scripts and the Caddy configuration
 eval/                    rule evaluation, benchmark and their committed runs
 tests/                   unit, integration, concurrency and property suites
 docs/                    ADRs, API and operations

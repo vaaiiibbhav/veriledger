@@ -45,6 +45,56 @@ jobs:
       - if: failure()
         run: docker compose logs
 
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # Throwaway credentials for an ephemeral stack; not secrets.
+      POSTGRES_PASSWORD: ci-admin-pw
+      VERILEDGER_APP_DB_PASSWORD: ci-app-pw
+      VERILEDGER_DOMAIN: localhost
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The first-install steps of docs/operations.md, then the public surface through Caddy.
+      - name: Smoke-test the production stack
+        run: |
+          prod() { docker compose -f compose.prod.yaml "$@"; }
+          prod up -d --build --wait
+          key=$(prod run --rm --no-deps migrate python -m veriledger.ops create-key --client-id demo --scope transactions:write | tail -n 1)
+          echo "::add-mask::$key"
+          VERILEDGER_DEMO_API_KEY=$key prod --profile demo up -d --wait
+          status() { curl -sk -o /dev/null -w '%{http_code}' "https://localhost$1"; }
+          for path in /health /demo/ /demo/activity /docs /openapi.json; do test "$(status $path)" = 200; done
+          for path in /v1/accounts /v1/transactions /metrics /ready /anything; do test "$(status $path)" = 404; done
+          test "$(status /)" = 302
+          for service in api relay posting risk demo-traffic; do test "$(prod exec -T $service id -u)" = 10001; done
+          for attempt in $(seq 30); do
+            curl -sk https://localhost/demo/activity | grep -q '"posted_at":"' && exit 0
+            sleep 2
+          done
+          echo "the demo's first payment was not posted within a minute"; exit 1
+      - if: failure()
+        run: |
+          sudo ss -ltnup '( sport = :80 or sport = :443 )'
+          docker compose -f compose.prod.yaml --profile demo logs
+
+  # The demo VM is ARM. GitHub's ARM runners serve public repositories only, so this
+  # job is skipped while the repository is private.
+  image-arm:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -t veriledger:arm64 .
+      - run: >
+          docker run --rm veriledger:arm64 python -c
+          "import numpy, scipy, sklearn, psycopg, veriledger.app, veriledger.risk.model, veriledger.risk.worker"
+
   secrets:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
