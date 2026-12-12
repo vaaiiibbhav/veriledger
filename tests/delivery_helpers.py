@@ -87,7 +87,7 @@ def entries_for(engine: Engine, payment_id: UUID) -> int:
 
 
 def assert_posted_once(engine: Engine, submitted: Submitted, *, amount: int = 40) -> None:
-    assert state_of(engine, submitted.payment_id) == ("AWAITING_SETTLEMENT", None)
+    assert state_of(engine, submitted.payment_id) == ("SETTLED", None)
     assert entries_for(engine, submitted.payment_id) == 1
     assert service.balance(engine, submitted.sink) == inr(amount)
 

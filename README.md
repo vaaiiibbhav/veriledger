@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/vaaiiibbhav/veriledger/actions/workflows/ci.yml/badge.svg)](https://github.com/vaaiiibbhav/veriledger/actions/workflows/ci.yml)
 
-A double-entry ledger with payment intake, reliable event delivery and advisory risk flags, built on PostgreSQL and Redis. PostgreSQL itself refuses an unbalanced or overdrawn posting, even from SQL that bypasses the application, and every such rule has a test that removes it and shows the bad write getting through. All data is synthetic.
+A double-entry ledger with payment intake, reliable event delivery, advisory risk flags and bank settlement reconciliation, built on PostgreSQL and Redis. PostgreSQL itself refuses an unbalanced or overdrawn posting, even from SQL that bypasses the application, and every such rule has a test that removes it and shows the bad write getting through. All data is synthetic.
 
 ## How a payment flows
 
@@ -15,6 +15,7 @@ sequenceDiagram
     participant S as Redis Streams
     participant W as Posting worker
     participant K as Risk worker
+    participant Q as Reconciliation worker
     C->>A: POST /v1/transactions
     A->>P: payment ACCEPTED + outbox event (one transaction)
     A-->>C: 202 Accepted
@@ -25,12 +26,17 @@ sequenceDiagram
     R->>S: new entry's event id
     S->>K: event id
     K->>P: advisory flags, if any
+    Note over P: later, an operator imports the bank's settlement file
+    R->>S: file's event id
+    S->>Q: event id
+    Q->>P: matches, fee entries, exceptions, SETTLED (one transaction)
 ```
 
 1. The API validates a payment, stores it as `ACCEPTED` and answers `202`. A trigger queues an outbox event in the same transaction.
 2. The relay sends the event's id to a Redis stream. PostgreSQL stays the record of unfinished work, so losing Redis costs a delay, not data.
-3. The posting worker writes the journal entry and moves the payment to `AWAITING_SETTLEMENT` in one transaction, or marks it `REJECTED` if funds are short. Delivery is at least once, and posting happens once in effect: the guards key on business ids, never on message ids.
+3. The posting worker writes the journal entry and moves the payment to `AWAITING_SETTLEMENT` in one transaction, or marks it `REJECTED` if funds are short. A payment that touches no account held at a bank has nothing outside to confirm it, and goes straight to `SETTLED`. Delivery is at least once, and posting happens once in effect: the guards key on business ids, never on message ids.
 4. The risk worker runs two SQL rules and an Isolation Forest over the new payout and may add flags for a person to review. A flag never blocks, delays or reverses money.
+5. The bank's settlement file is checked whole before anything is stored, then matched to the payments in set-based SQL: by reference, within a fee tolerance (the fee is posted as its own entry), or by amount and date when the pair is unique. Whatever does not agree becomes an exception for a person; nothing is guessed.
 
 ## What the database guarantees
 
@@ -46,7 +52,10 @@ These hold for any SQL the application's role sends, not only through the servic
 | A payment leaves `ACCEPTED` once, and nothing else about it changes | a trigger and column grants |
 | Every new payment and entry queues one event in its own transaction | triggers |
 | Entries, lines, payments, the audit log and risk flags are never deleted, and lines and the log never change | privileges and triggers |
-| Every change to accounts, entries, payments, keys, flags and thresholds is logged | triggers; the app can only read the log |
+| A bank line is matched at most once, and a payment settled at most once | unique indexes |
+| A match moves the same account, currency and direction as its payment, and any difference is a posted fee within tolerance | a deferred check |
+| Every line of a reconciled file has a match or exactly one exception | a deferred check when the run commits |
+| Every change to accounts, entries, payments, keys, flags, thresholds and settlement records is logged | triggers; the app can only read the log |
 
 The application connects as a role that owns nothing and cannot run DDL. What this does **not** protect against is listed in [ADR-0003](docs/adr/0003-ledger-enforcement.md).
 
@@ -59,6 +68,7 @@ The application connects as a role that owns nothing and cannot run DDL. What th
 | Transactional outbox relayed to Redis Streams | No event is lost between commit and publish, and Redis holds nothing that cannot be rebuilt | [0004](docs/adr/0004-event-delivery.md) |
 | Hashed API keys and a trigger-written audit log | No password store or token library; the log records the database login, not what the app claims | [0005](docs/adr/0005-authentication-and-audit.md) |
 | Risk is advice, in its own process | A model can be wrong, so it may flag but never touch money | [0006](docs/adr/0006-advisory-risk.md) |
+| Settlement files matched in one SQL transaction, by command, not over HTTP | A run either ends every line or changes nothing, and the public API gains no write path | [0008](docs/adr/0008-settlement-and-reconciliation.md) |
 | A public read-only page, not a public API | Visitors see real postings without a key that could move money | [0007](docs/adr/0007-deployment.md) |
 
 ## Results
@@ -71,6 +81,8 @@ The application connects as a role that owns nothing and cannot run DDL. What th
 | `VELOCITY_SPIKE` | account | 25 of 29 | 5 | 0.83 | 0.86 |
 
 The generator plants cases built to slip past each rule and look-alikes it cannot tell apart, so these ratios show which planted patterns are caught. They say nothing about real fraud. The model's quality is not measured.
+
+**Reconciliation** on one [committed synthetic run](eval/runs/reconciliation-seed2026-07194e1.json) (seed 2026): 10,400 planted cases across 10,200 payments and two files, each case one the rules decide exactly (exact, fee, mismatch, a second line, unreferenced, ambiguous, no payment, late, absent). All 10,400 ended as expected. The first file, 10,000 lines, took 0.93 s to import and 6.41 s to reconcile on the machine below.
 
 **Throughput** on one [committed run](eval/runs/benchmark-b3a5a34.json): 2,000 payments sent by 8 client threads to one API process, on one Windows machine with 16 CPUs, PostgreSQL and Redis running in Docker Desktop.
 
@@ -102,7 +114,8 @@ Starting the API and workers, creating accounts and keys, sending payments, and 
 - **Some payouts are never scored.** A dead-lettered risk event, or one evaluated while the model is off, gets no model flag later.
 - **New accounts are flagged for days** by the velocity rule, about their first 57 hours at five payouts an hour (from the formula, not measured).
 - **Balances are summed from lines** on every posting. Materialising them waits for a benchmark that shows the need.
-- **No settlement or reconciliation yet.** That is the next milestone.
+- **Settlement exceptions are not resolved yet.** They wait for a person's recorded decision, which comes with the next milestone, and a `MISMATCHED` payment stays so until then.
+- **No partial settlement, returns or chargebacks.** One payment settles against one bank line.
 
 Smaller gaps are recorded in each ADR's consequences.
 
@@ -114,10 +127,11 @@ src/veriledger/intake/   payment submission
 src/veriledger/events/   outbox, relay, consumer loop, posting worker
 src/veriledger/api/      keys, routes, problem details, metrics
 src/veriledger/risk/     rule SQL, the model, the risk worker
+src/veriledger/reconciliation/  settlement file parsing, matching, the reconciliation worker
 src/veriledger/demo/     the read-only demo page and its traffic generator
 migrations/              every schema rule, as Alembic revisions
 docker/                  database init scripts and the Caddy configuration
-eval/                    rule evaluation, benchmark and their committed runs
+eval/                    risk and reconciliation evaluations, benchmark, committed runs
 tests/                   unit, integration, concurrency and property suites
 docs/                    ADRs, API and operations
 ```

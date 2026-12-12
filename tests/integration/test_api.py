@@ -105,8 +105,8 @@ def test_a_submission_is_accepted_and_can_be_followed_to_settlement(
         pass
 
     after = client.get(accepted.headers["location"], headers=key).json()
-    assert after["state"] == "AWAITING_SETTLEMENT"
-    assert [h["state"] for h in after["history"]] == ["ACCEPTED", "AWAITING_SETTLEMENT"]
+    assert after["state"] == "SETTLED"
+    assert [h["state"] for h in after["history"]] == ["ACCEPTED", "SETTLED"]
     wallet = client.get(f"/v1/accounts/{accounts[0]}/balance", headers=key).json()
     assert wallet == {"account_id": str(accounts[0]), "currency": "INR", "balance_minor": 60}
     lines = client.get(f"/v1/accounts/{accounts[1]}/ledger", headers=key).json()
@@ -130,7 +130,7 @@ def test_a_replay_returns_the_same_payment_with_its_current_state(
         pass
     again = submit(client, key, body, idempotency_key)
     assert again.status_code == 202
-    assert again.json() == {"id": first.json()["id"], "state": "AWAITING_SETTLEMENT"}
+    assert again.json() == {"id": first.json()["id"], "state": "SETTLED"}
     assert payments_with_ref(app_engine, body["external_ref"]) == 1
 
 

@@ -265,6 +265,7 @@ def open_account(
     account_type: AccountType,
     currency: str,
     allow_negative: bool = False,
+    settles_externally: bool = False,
     actor: str | None = None,
 ) -> UUID:
     require_identifiers(code=code)
@@ -280,6 +281,7 @@ def open_account(
                 type=account_type,
                 currency=currency,
                 allow_negative=allow_negative,
+                settles_externally=settles_externally,
             )
             .returning(Account.id)
         ).scalar_one()

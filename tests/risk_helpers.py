@@ -94,7 +94,7 @@ def post_in(
     conn: Connection, payment_id: UUID, wallet: UUID, sink: UUID, amount: int = 500
 ) -> UUID:
     """Settle an accepted payout on the caller's transaction, as the posting worker does."""
-    set_state(conn, payment_id, "AWAITING_SETTLEMENT")
+    set_state(conn, payment_id, "SETTLED")
     return post(conn, [debit(wallet, amount), credit(sink, amount)], payment=payment_id)
 
 

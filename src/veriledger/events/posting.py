@@ -21,9 +21,14 @@ log = logging.getLogger(__name__)
 
 SYSTEM_CLIENT = "system:posting"  # API keys cannot use the `system:` prefix
 
-# The row lock this takes also makes a second poster wait, then match nothing.
+# The row lock this takes also makes a second poster wait, then match nothing. A payment
+# that touches a bank's account waits for the bank's file; any other is settled once it
+# is posted (ADR-0008).
 START_POSTING = text(
-    "UPDATE payment_transaction SET state = 'AWAITING_SETTLEMENT' "
+    "UPDATE payment_transaction SET state = CASE WHEN EXISTS ("
+    "  SELECT 1 FROM account WHERE settles_externally"
+    "   AND id IN (payment_transaction.debit_account_id, payment_transaction.credit_account_id)"
+    ") THEN 'AWAITING_SETTLEMENT'::payment_state ELSE 'SETTLED'::payment_state END "
     "WHERE id = :id AND state = 'ACCEPTED' "
     "RETURNING debit_account_id, credit_account_id, currency, amount_minor, description, actor"
 )

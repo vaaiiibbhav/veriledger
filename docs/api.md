@@ -25,7 +25,7 @@ Idempotency-Key: deposit-1
  "credit_account_id": "...", "amount_minor": 50000, "currency": "INR"}
 ```
 
-The answer is `202` with the payment id and state `ACCEPTED`. A worker posts it shortly afterwards, and the state moves to `AWAITING_SETTLEMENT`, or to `REJECTED` with an error code if the debit account lacks the funds. Sending the same request again returns the same payment with its current state. The same key with a different body is a `409`.
+The answer is `202` with the payment id and state `ACCEPTED`. A worker posts it shortly afterwards, and the state moves to `AWAITING_SETTLEMENT`, or to `REJECTED` with an error code if the debit account lacks the funds. A payment that touches no account held at a bank moves straight to `SETTLED`. The others move to `SETTLED` when the bank's settlement file confirms them, or to `MISMATCHED` when the file has a different amount ([ADR-0008](adr/0008-settlement-and-reconciliation.md)). Sending the same request again returns the same payment with its current state. The same key with a different body is a `409`.
 
 A `PAYOUT` also needs `counterparty_ref`, the payee the risk rules group by. An amount is at most 10^12 minor units.
 

@@ -94,7 +94,7 @@ def test_a_payment_goes_from_the_api_to_the_ledger(
         location = accepted.headers["location"]
 
         def settled() -> bool:
-            return bool(client.get(location).json()["state"] == "AWAITING_SETTLEMENT")
+            return bool(client.get(location).json()["state"] == "SETTLED")
 
         assert wait_for(settled, seconds=30)
         balances = [
@@ -137,7 +137,7 @@ def test_a_repeated_payout_is_posted_and_then_shows_up_as_a_signal(
         [signal] = signals()
         states = [client.get(f"/v1/transactions/{p}").json()["state"] for p in payments]
     assert signal["rule_code"] == "DUPLICATE_PAYOUT"
-    assert states == ["AWAITING_SETTLEMENT"] * 2
+    assert states == ["SETTLED"] * 2
 
 
 def test_a_chunked_body_over_the_limit_is_refused_by_the_real_server(stack: int) -> None:

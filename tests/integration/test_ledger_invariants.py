@@ -306,7 +306,7 @@ def test_app_role_cannot_forge_server_controlled_columns(
     assert isinstance(caught.value.orig, psycopg.errors.InsufficientPrivilege)
 
 
-def test_app_role_cannot_call_any_ledger_function(app_engine: Engine) -> None:
+def test_app_role_can_call_no_ledger_function_but_the_settlement_lock(app_engine: Engine) -> None:
     with app_engine.connect() as conn:
         rows = conn.execute(
             text(
@@ -316,7 +316,9 @@ def test_app_role_cannot_call_any_ledger_function(app_engine: Engine) -> None:
             )
         ).all()
     assert rows
-    assert [name for name, allowed in rows if allowed] == []
+    # The one exception: the lock that orders one bank account's settlement work. It
+    # changes nothing (ADR-0008).
+    assert [name for name, allowed in rows if allowed] == ["settlement_lock_account"]
 
 
 # --- each protection is what does the rejecting ---------------------------------------
@@ -562,7 +564,13 @@ def test_without_the_check_constraint_a_bad_value_is_accepted(
     run_checks_now(admin_conn)
 
 
-TRUNCATE_GUARDED = ("journal_entry", "journal_line", "idempotency_key", "reconciliation_anomalies")
+TRUNCATE_GUARDED = (
+    "journal_entry",
+    "journal_line",
+    "idempotency_key",
+    "reconciliation_anomalies",
+    "settlement_match",
+)
 
 
 @pytest.mark.parametrize("kept", TRUNCATE_GUARDED)

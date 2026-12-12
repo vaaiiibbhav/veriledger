@@ -11,10 +11,12 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKeyConstraint,
+    Index,
     Text,
     UniqueConstraint,
     func,
 )
+from sqlalchemy import text as sql
 from sqlalchemy.orm import Mapped, mapped_column
 
 from veriledger.db import Base
@@ -30,8 +32,14 @@ class PaymentKind(enum.StrEnum):
 class PaymentState(enum.StrEnum):
     ACCEPTED = "ACCEPTED"
     AWAITING_SETTLEMENT = "AWAITING_SETTLEMENT"
+    SETTLED = "SETTLED"
+    MISMATCHED = "MISMATCHED"
     REJECTED = "REJECTED"
     FAILED = "FAILED"
+
+
+# Payments a settlement run looks for: those to match, and those it must wait for.
+_OPEN = "state IN ('ACCEPTED', 'AWAITING_SETTLEMENT')"
 
 
 class PaymentTransaction(Base):
@@ -66,6 +74,9 @@ class PaymentTransaction(Base):
             "(state IN ('REJECTED', 'FAILED')) = (error_code IS NOT NULL)",
             name="error_matches_state",
         ),
+        # Reconciliation's candidates: what an external account still waits for.
+        Index(None, "debit_account_id", postgresql_where=sql(_OPEN)),
+        Index(None, "credit_account_id", postgresql_where=sql(_OPEN)),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)

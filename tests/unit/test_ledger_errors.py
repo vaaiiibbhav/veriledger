@@ -42,6 +42,9 @@ def _db_error(constraint_name: str | None) -> DBAPIError:
         ("uq_payment_transaction_client_id", "DUPLICATE_EXTERNAL_REF"),
         ("fk_payment_transaction_debit_account_id_account", "ACCOUNT_CURRENCY_MISMATCH"),
         ("fk_payment_transaction_credit_account_id_account", "ACCOUNT_CURRENCY_MISMATCH"),
+        ("settlement_isolation_level", "UNSUPPORTED_ISOLATION_LEVEL"),
+        ("settlement_batch_order", "SETTLEMENT_BATCH_OUT_OF_ORDER"),
+        ("uq_settlement_batch_account_id", "SETTLEMENT_BATCH_CONFLICT"),
     ],
 )
 def test_constraint_names_map_to_stable_codes(constraint: str, code: str) -> None:

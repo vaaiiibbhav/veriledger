@@ -38,7 +38,7 @@ def test_a_seeded_payout_is_backdated_and_settles_a_payment(
         admin_engine, [seeding.Payout(*pair, AT, amount_minor=250, counterparty="cp-9")]
     )
     with app_engine.connect() as conn:
-        assert planted_rows(conn, entry) == (AT, "PAYOUT", "AWAITING_SETTLEMENT", "cp-9", 250)
+        assert planted_rows(conn, entry) == (AT, "PAYOUT", "SETTLED", "cp-9", 250)
         lines = conn.execute(
             text(
                 "SELECT account_id, direction, amount_minor FROM journal_line "

@@ -9,6 +9,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from redis import Redis
+from settlement_sql import Bank, open_bank
 from sqlalchemy import URL, Connection, Engine, create_engine, make_url, text
 
 from veriledger.config import require_env
@@ -124,3 +125,11 @@ def admin_conn(admin_engine: Engine) -> Iterator[Connection]:
             yield conn
         finally:
             transaction.rollback()
+
+
+@pytest.fixture
+def bank(admin_engine: Engine) -> Bank:
+    """An external account with settlement terms, committed. Only the admin role writes
+    terms."""
+    with admin_engine.begin() as conn:
+        return open_bank(conn)

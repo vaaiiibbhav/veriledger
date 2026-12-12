@@ -90,6 +90,10 @@ services:
     <<: *app
     command: ["python", "-m", "veriledger.risk"]
 
+  reconciliation:
+    <<: *app
+    command: ["python", "-m", "veriledger.reconciliation", "worker"]
+
   # Started with --profile demo once the demo client's key exists (docs/operations.md).
   demo-traffic:
     <<: *app

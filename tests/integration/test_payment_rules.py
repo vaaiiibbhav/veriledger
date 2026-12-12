@@ -1,7 +1,8 @@
 """The payment rules the database enforces, tested with SQL that bypasses the services.
 
-A payment is AWAITING_SETTLEMENT exactly when a matching journal entry exists; it
-leaves ACCEPTED once; and it has at most one original entry (C2).
+A payment between internal accounts is SETTLED exactly when a matching journal entry
+exists; it leaves ACCEPTED once; and it has at most one original entry (C2). Payments on
+a bank's account, and their settlement, are in `test_settlement_rules.py`.
 """
 
 from uuid import UUID, uuid4
@@ -35,7 +36,7 @@ from veriledger.ledger.money import MAX_AMOUNT_MINOR
 
 def settle(conn: Connection, payment: Payment, lines: list[Line] | None = None) -> None:
     post(conn, payment.lines if lines is None else lines, payment=payment.id)
-    set_state(conn, payment.id, "AWAITING_SETTLEMENT")
+    set_state(conn, payment.id, "SETTLED")
 
 
 def post_and_move(conn: Connection, payment: Payment, state: str) -> None:
@@ -48,7 +49,7 @@ def add_lines_after_an_early_check(conn: Connection, payment: Payment) -> None:
     """Settle correctly, run the checks early, then add another balanced pair."""
     entry = insert_entry(conn, payment=payment.id)
     insert_lines(conn, entry, payment.lines)
-    set_state(conn, payment.id, "AWAITING_SETTLEMENT")
+    set_state(conn, payment.id, "SETTLED")
     run_checks_now(conn)
     other = open_account(conn, allow_negative=True)
     insert_lines(conn, entry, [debit(other, 5), credit(payment.credit_account, 5)])
@@ -67,11 +68,11 @@ def test_a_matching_entry_and_the_new_state_commit_together(
         settle(conn, accepted)
 
 
-def test_a_payment_cannot_await_settlement_without_an_entry(
+def test_a_payment_cannot_be_settled_without_an_entry(
     app_engine: Engine, accepted: Payment
 ) -> None:
     with pytest.raises(IntegrityError) as caught, app_engine.begin() as conn:
-        set_state(conn, accepted.id, "AWAITING_SETTLEMENT")
+        set_state(conn, accepted.id, "SETTLED")
     assert constraint_of(caught.value) == "payment_entry_agreement"
 
 
@@ -144,7 +145,7 @@ def test_without_the_payment_trigger_a_payment_settles_with_no_entry(
     admin_conn: Connection, accepted: Payment
 ) -> None:
     admin_conn.execute(text("DROP TRIGGER payment_transaction_agreement ON payment_transaction"))
-    set_state(admin_conn, accepted.id, "AWAITING_SETTLEMENT")
+    set_state(admin_conn, accepted.id, "SETTLED")
     run_checks_now(admin_conn)
 
 
@@ -166,15 +167,15 @@ def test_an_accepted_payment_can_be_closed_with_a_code(
         ("REJECTED", "FAILED"),
         ("REJECTED", "REJECTED"),
         ("FAILED", "REJECTED"),
-        ("AWAITING_SETTLEMENT", "FAILED"),
-        ("AWAITING_SETTLEMENT", "ACCEPTED"),
+        ("SETTLED", "FAILED"),
+        ("SETTLED", "ACCEPTED"),
     ],
 )
 def test_a_payment_leaves_accepted_only_once(
     app_engine: Engine, accepted: Payment, first: str, then: str
 ) -> None:
     with app_engine.begin() as conn:
-        if first == "AWAITING_SETTLEMENT":
+        if first == "SETTLED":
             settle(conn, accepted)
         else:
             set_state(conn, accepted.id, first, "SOME_CODE")
@@ -280,7 +281,7 @@ def test_without_the_unique_index_a_payment_is_posted_twice(
 def test_a_reversal_may_name_the_same_payment(app_engine: Engine, accepted: Payment) -> None:
     with app_engine.begin() as conn:
         original = post(conn, accepted.lines, payment=accepted.id)
-        set_state(conn, accepted.id, "AWAITING_SETTLEMENT")
+        set_state(conn, accepted.id, "SETTLED")
     with app_engine.begin() as conn:
         post(conn, mirrored(accepted.lines), reverses=original, payment=accepted.id)
 
@@ -288,7 +289,7 @@ def test_a_reversal_may_name_the_same_payment(app_engine: Engine, accepted: Paym
 def posted(app_engine: Engine, payment: Payment) -> UUID:
     with app_engine.begin() as conn:
         entry = post(conn, payment.lines, payment=payment.id)
-        set_state(conn, payment.id, "AWAITING_SETTLEMENT")
+        set_state(conn, payment.id, "SETTLED")
     return entry
 
 

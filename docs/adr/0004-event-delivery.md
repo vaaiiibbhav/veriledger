@@ -18,7 +18,7 @@ Two facts about Redis in this stack, observed on `redis:8.10.3` before this deci
 **Postgres holds the record of unfinished work. Redis only carries the news that there is some.**
 
 ### The outbox
-- `outbox_events` has one row per `(topic, aggregate_id)`. `SECURITY DEFINER` triggers write it when a payment is accepted (`txn.accepted`) and when a journal entry is inserted (`risk.evaluate`), so every writer emits the event in its own transaction, including SQL that bypasses the services.
+- `outbox_events` has one row per `(topic, aggregate_id)`. `SECURITY DEFINER` triggers write it when a payment is accepted (`txn.accepted`) and when a journal entry is inserted (`risk.evaluate`), and, since ADR-0008, when a settlement file is imported (`settlement.received`), so every writer emits the event in its own transaction, including SQL that bypasses the services.
 - The app role may read the table and update only the delivery columns. It cannot insert, delete or rewrite an event.
 
 ### The relay

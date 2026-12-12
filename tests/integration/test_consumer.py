@@ -375,7 +375,7 @@ def test_a_dead_letter_never_changes_a_payment_that_has_posted(
     assert (len(dead_letters(delivery)), pending(delivery)) == (1, 0)
 
 
-@pytest.mark.parametrize("outcome", ["AWAITING_SETTLEMENT", "REJECTED", "FAILED"])
+@pytest.mark.parametrize("outcome", ["SETTLED", "REJECTED", "FAILED"])
 def test_every_state_change_is_logged_with_who_made_it(
     app_engine: Engine, delivery: Redis, outcome: str
 ) -> None:
