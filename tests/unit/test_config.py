@@ -38,3 +38,16 @@ def test_password_never_appears_in_repr_or_str(monkeypatch: pytest.MonkeyPatch) 
     for secret in ("s3cret-pw", "r3dis-pw"):
         assert secret not in repr(settings)
         assert secret not in str(settings)
+
+
+@pytest.mark.parametrize(("value", "expected"), [(None, None), ("  ", None), (" demo ", "demo")])
+def test_the_demo_is_off_unless_a_demo_client_is_named(
+    monkeypatch: pytest.MonkeyPatch, value: str | None, expected: str | None
+) -> None:
+    monkeypatch.setenv(VAR, "postgresql+psycopg://app:pw@127.0.0.1:5432/veriledger")
+    monkeypatch.setenv("VERILEDGER_REDIS_URL", "redis://127.0.0.1:6379/0")
+    if value is None:
+        monkeypatch.delenv("VERILEDGER_DEMO_CLIENT_ID", raising=False)
+    else:
+        monkeypatch.setenv("VERILEDGER_DEMO_CLIENT_ID", value)
+    assert load_settings().demo_client_id == expected

@@ -31,10 +31,13 @@ class Settings:
     # A SQLAlchemy URL masks its password in repr() and str().
     database_url: URL
     redis_url: str = field(repr=False)  # a plain string, which may carry a password
+    # The client whose payments the public demo page shows. Unset: no demo page.
+    demo_client_id: str | None = None
 
 
 def load_settings() -> Settings:
     return Settings(
         database_url=require_database_url("VERILEDGER_DATABASE_URL"),
         redis_url=require_env("VERILEDGER_REDIS_URL"),
+        demo_client_id=os.environ.get("VERILEDGER_DEMO_CLIENT_ID", "").strip() or None,
     )
