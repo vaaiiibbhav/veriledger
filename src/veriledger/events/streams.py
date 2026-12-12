@@ -12,7 +12,11 @@ from veriledger.events.models import Topic
 DEAD_LETTERS = "vl:dlq"
 _LARGEST_ID = 2**63 - 1
 # One group per stream: one `processed_at` per event is then enough (ADR-0004).
-GROUPS = {Topic.TXN_ACCEPTED: "cg:posting", Topic.RISK_EVALUATE: "cg:risk"}
+GROUPS = {
+    Topic.TXN_ACCEPTED: "cg:posting",
+    Topic.RISK_EVALUATE: "cg:risk",
+    Topic.SETTLEMENT_RECEIVED: "cg:recon",
+}
 
 
 def stream_of(topic: str) -> str:

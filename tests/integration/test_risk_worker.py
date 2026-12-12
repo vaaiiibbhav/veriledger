@@ -30,7 +30,7 @@ from veriledger.risk import engine, model
 from veriledger.risk.__main__ import risk_steps
 from veriledger.risk.worker import SYSTEM_ACTOR, RiskHandler
 
-SETTLED = ("AWAITING_SETTLEMENT", None)
+SETTLED = ("SETTLED", None)
 
 
 def two_identical_payouts(app_engine: Engine) -> tuple[UUID, UUID, list[UUID]]:

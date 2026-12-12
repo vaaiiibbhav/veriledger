@@ -44,6 +44,8 @@ class Account(Base):
     __table_args__ = (
         CheckConstraint("btrim(code) <> ''", name="code_not_blank"),
         CheckConstraint("currency ~ '^[A-Z]{3}$'", name="currency_format"),
+        # A balance held at a bank or payment provider (ADR-0008).
+        CheckConstraint("NOT settles_externally OR type = 'ASSET'", name="external_is_asset"),
         # Target of the journal line's composite foreign key.
         UniqueConstraint("id", "currency"),
     )
@@ -54,6 +56,8 @@ class Account(Base):
     type: Mapped[AccountType] = mapped_column(Enum(AccountType, name="account_type"))
     currency: Mapped[str] = mapped_column(CHAR(3))
     allow_negative: Mapped[bool] = mapped_column(server_default=false())
+    # Payments touching it wait for the bank's settlement file (ADR-0008).
+    settles_externally: Mapped[bool] = mapped_column(server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

@@ -12,18 +12,21 @@ from ledger_sql import (
     debit,
     inr,
     insert_payment,
+    new_payment,
     open_account,
     post,
+    set_state,
     wait_for,
 )
+from settlement_sql import insert_batch, open_bank
 from sqlalchemy import Connection, Engine, text
 from sqlalchemy.exc import IntegrityError
 
 from veriledger.ledger import service
 
 # Functions with their source and grants; every relation and column with its type and
-# grants; triggers, constraints and indexes; and the app role's settings in this
-# database: what a downgrade must put back exactly.
+# grants; triggers, constraints and indexes; enum labels; and the app role's settings in
+# this database: what a downgrade must put back exactly.
 SCHEMA = text(
     """
     SELECT 'function ' || p.proname || ' ' || coalesce(p.proacl::text, '') || ' ' || p.prosrc
@@ -56,6 +59,14 @@ SCHEMA = text(
      WHERE n.nspname = 'public'
     UNION ALL
     SELECT 'index ' || indexdef FROM pg_indexes WHERE schemaname = 'public'
+    UNION ALL
+    SELECT 'enum ' || t.typname || ' '
+           || string_agg(e.enumlabel, ',' ORDER BY e.enumsortorder)
+      FROM pg_type t
+      JOIN pg_enum e ON e.enumtypid = t.oid
+      JOIN pg_namespace n ON n.oid = t.typnamespace
+     WHERE n.nspname = 'public'
+     GROUP BY t.typname
     UNION ALL
     SELECT 'app role setting ' || unnest(s.setconfig)
       FROM pg_db_role_setting s
@@ -324,3 +335,72 @@ def test_the_0010_downgrade_sees_a_write_committed_while_it_waits(
                 downgrade.result(timeout=20)
     finally:
         rebuild()  # the write was committed: later tests need the starting thresholds
+
+
+def settlement_rows(kind: str, admin_engine: Engine, app_engine: Engine) -> None:
+    """One kind of row that only revision 0012 can hold."""
+    if kind == "settled payment":  # internal, so settled when posted
+        with app_engine.begin() as conn:
+            payment = new_payment(conn)
+            post(conn, payment.lines, payment=payment.id)
+            set_state(conn, payment.id, "SETTLED")
+        return
+    with admin_engine.begin() as conn:
+        if kind == "external account":
+            open_account(conn, account_type="ASSET", settles_externally=True)
+            return
+        bank = open_bank(conn)
+    if kind == "settlement batch":
+        with app_engine.begin() as conn:
+            insert_batch(conn, bank, [])
+
+
+@pytest.mark.parametrize(
+    ("kind", "table"),
+    [
+        ("settlement terms", "settlement_terms"),
+        ("settlement batch", "settlement_batch"),
+        ("external account", "account"),
+        ("settled payment", "payment_transaction"),
+    ],
+)
+def test_the_settlement_downgrade_refuses_to_lose_rows_without_opting_in(
+    alembic_config: Callable[..., Config],
+    rebuild: Callable[..., None],
+    admin_engine: Engine,
+    app_engine: Engine,
+    kind: str,
+    table: str,
+) -> None:
+    rebuild("0012")
+    settlement_rows(kind, admin_engine, app_engine)
+
+    with pytest.raises(RuntimeError, match=f"{table} has rows"):
+        command.downgrade(alembic_config(), "0011")
+
+    assert current_revisions(admin_engine) == ["0012"]
+
+
+def test_an_allowed_settlement_downgrade_keeps_a_settled_payment_as_posted(
+    alembic_config: Callable[..., Config],
+    rebuild: Callable[..., None],
+    admin_engine: Engine,
+    app_engine: Engine,
+) -> None:
+    """The old type has no SETTLED. With the flag, the payment goes back to what M2 called
+    a posted payment, and the M2 agreement check still holds for it."""
+    rebuild("0012")
+    with app_engine.begin() as conn:
+        payment = new_payment(conn)
+        post(conn, payment.lines, payment=payment.id)
+        set_state(conn, payment.id, "SETTLED")
+
+    command.downgrade(alembic_config("allow_data_loss=true"), "0011")
+
+    with admin_engine.begin() as conn:
+        state = conn.execute(
+            text("SELECT state FROM payment_transaction WHERE id = :id"), {"id": payment.id}
+        ).scalar_one()
+        conn.execute(text("SELECT payment_check_agreement(:id)"), {"id": payment.id})
+    assert state == "AWAITING_SETTLEMENT"
+    command.upgrade(alembic_config(), "head")

@@ -5,7 +5,9 @@ from sqlalchemy import Engine, text
 # relation -> the columns the app may insert. SELECT is allowed on every column. Ids,
 # timestamps and transaction ids are left out: the server sets them.
 INSERTABLE: dict[str, frozenset[str]] = {
-    "account": frozenset({"code", "name", "type", "currency", "allow_negative"}),
+    "account": frozenset(
+        {"code", "name", "type", "currency", "allow_negative", "settles_externally"}
+    ),
     "api_key": frozenset(),
     "audit_log": frozenset(),
     "idempotency_key": frozenset(
@@ -43,6 +45,30 @@ INSERTABLE: dict[str, frozenset[str]] = {
         }
     ),
     "risk_rule_config": frozenset(),
+    "reconciliation_exception": frozenset(
+        {"kind", "batch_id", "settlement_line_id", "payment_id", "evidence"}
+    ),
+    "reconciliation_run": frozenset({"batch_id"}),
+    "settlement_batch": frozenset(
+        {
+            "id",
+            "account_id",
+            "currency",
+            "batch_ref",
+            "value_date",
+            "file_sha256",
+            "line_count",
+            "net_minor",
+            "actor",
+        }
+    ),
+    "settlement_line": frozenset(
+        {"batch_id", "line_number", "bank_ref", "our_reference", "direction", "amount_minor"}
+    ),
+    "settlement_match": frozenset(
+        {"settlement_line_id", "payment_id", "method", "fee_minor", "fee_entry_id"}
+    ),
+    "settlement_terms": frozenset(),
     "v_account_balance": frozenset(),
 }
 # relation -> the columns the app may update. Everything else is read-only to it.

@@ -48,7 +48,7 @@ def posted_and_flagged(app_engine: Engine, client_id: str) -> tuple[UUID, UUID]:
     with app_engine.begin() as conn:
         payment = accepted(conn, client_id, kind="PAYOUT", counterparty_ref="vendor-1")
         entry = post(conn, payment.lines, payment=payment.id)
-        set_state(conn, payment.id, "AWAITING_SETTLEMENT")
+        set_state(conn, payment.id, "SETTLED")
     with app_engine.begin() as conn:
         conn.execute(
             text(
@@ -95,7 +95,7 @@ def test_activity_shows_a_posted_payment_with_its_lines_and_flags(
     posted_and_flagged(app_engine, demo_id)
     (shown,) = client.get("/demo/activity").json()["payments"]
     assert shown["kind"] == "PAYOUT"
-    assert shown["state"] == "AWAITING_SETTLEMENT"
+    assert shown["state"] == "SETTLED"
     assert shown["counterparty"] == "vendor-1"
     assert shown["posted_at"] is not None
     assert sorted(line["direction"] for line in shown["lines"]) == ["CREDIT", "DEBIT"]

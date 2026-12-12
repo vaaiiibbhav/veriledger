@@ -282,7 +282,7 @@ def test_a_posting_can_settle_a_payment(app_engine: Engine) -> None:
             credit(payment.credit_account, inr(100)),
             payment=payment.id,
         )
-        set_state(conn, payment.id, "AWAITING_SETTLEMENT")
+        set_state(conn, payment.id, "SETTLED")
     with app_engine.connect() as conn:
         stored = conn.execute(
             text("SELECT transaction_id FROM journal_entry WHERE id = :id"),

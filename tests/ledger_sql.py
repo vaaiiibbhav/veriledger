@@ -43,11 +43,16 @@ def open_account(
     account_type: str = "LIABILITY",
     currency: str = "INR",
     allow_negative: bool = False,
+    settles_externally: bool = False,
 ) -> UUID:
+    columns, values = "", ""
+    if settles_externally:  # only then, so the helper also works before revision 0012
+        columns, values = ", settles_externally", ", true"
     account_id: UUID = conn.execute(
         text(
-            "INSERT INTO account (code, name, type, currency, allow_negative) "
-            "VALUES (:code, 'Test account', :type, :currency, :allow_negative) RETURNING id"
+            f"INSERT INTO account (code, name, type, currency, allow_negative{columns}) "  # noqa: S608
+            f"VALUES (:code, 'Test account', :type, :currency, :allow_negative{values}) "
+            "RETURNING id"
         ),
         {
             "code": f"T-{uuid4()}",

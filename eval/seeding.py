@@ -40,7 +40,7 @@ INSERT_PAYMENTS = text(
     "credit_account_id, currency, amount_minor, counterparty_ref, description, actor, state, "
     "created_at) "
     "SELECT p.id, :seeder, 'seed-' || p.id, CAST(p.kind AS payment_kind), p.debit, p.credit, "
-    "p.currency, p.amount, p.counterparty, 'seeded history', :seeder, 'AWAITING_SETTLEMENT', "
+    "p.currency, p.amount, p.counterparty, 'seeded history', :seeder, 'SETTLED', "
     "p.posted_at "
     "FROM unnest(CAST(:payments AS uuid[]), CAST(:kinds AS text[]), CAST(:debits AS uuid[]), "
     "CAST(:credits AS uuid[]), CAST(:currencies AS text[]), CAST(:amounts AS bigint[]), "
