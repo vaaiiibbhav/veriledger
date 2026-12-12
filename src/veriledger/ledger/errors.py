@@ -96,6 +96,26 @@ class PaymentAlreadyPostedError(LedgerError):
     message = "the payment already has a journal entry"
 
 
+class NoSettlementTermsError(LedgerError):
+    code = "NO_SETTLEMENT_TERMS"
+    message = "the account has no settlement terms, so it takes no settlement files"
+
+
+class SettlementBatchConflictError(LedgerError):
+    code = "SETTLEMENT_BATCH_CONFLICT"
+    message = "a different file was already imported under this batch reference"
+
+
+class SettlementBatchOutOfOrderError(LedgerError):
+    code = "SETTLEMENT_BATCH_OUT_OF_ORDER"
+    message = "a later value date was already imported for this account"
+
+
+class SettlementNotReadyError(LedgerError):
+    code = "SETTLEMENT_NOT_READY"
+    message = "a payment from on or before the value date is not posted yet"
+
+
 # Constraint names raised by the triggers and declared by the migrations.
 _BY_CONSTRAINT: dict[str, type[LedgerError]] = {
     "ledger_entry_balanced": UnbalancedEntryError,
@@ -118,6 +138,9 @@ _BY_CONSTRAINT: dict[str, type[LedgerError]] = {
     "uq_payment_transaction_client_id": DuplicateExternalRefError,
     "fk_payment_transaction_debit_account_id_account": AccountCurrencyMismatchError,
     "fk_payment_transaction_credit_account_id_account": AccountCurrencyMismatchError,
+    "settlement_isolation_level": UnsupportedIsolationLevelError,
+    "settlement_batch_order": SettlementBatchOutOfOrderError,
+    "uq_settlement_batch_account_id": SettlementBatchConflictError,
 }
 
 

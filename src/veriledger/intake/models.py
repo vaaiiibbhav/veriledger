@@ -38,7 +38,8 @@ class PaymentState(enum.StrEnum):
     FAILED = "FAILED"
 
 
-_WAITING = "state = 'AWAITING_SETTLEMENT'"
+# Payments a settlement run looks for: those to match, and those it must wait for.
+_OPEN = "state IN ('ACCEPTED', 'AWAITING_SETTLEMENT')"
 
 
 class PaymentTransaction(Base):
@@ -74,8 +75,8 @@ class PaymentTransaction(Base):
             name="error_matches_state",
         ),
         # Reconciliation's candidates: what an external account still waits for.
-        Index(None, "debit_account_id", postgresql_where=sql(_WAITING)),
-        Index(None, "credit_account_id", postgresql_where=sql(_WAITING)),
+        Index(None, "debit_account_id", postgresql_where=sql(_OPEN)),
+        Index(None, "credit_account_id", postgresql_where=sql(_OPEN)),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)

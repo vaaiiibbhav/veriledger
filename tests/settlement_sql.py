@@ -1,7 +1,9 @@
 """SQL helpers for settlement tests. Like `ledger_sql`, they bypass the services on
 purpose, to show that the database itself enforces the settlement rules (ADR-0008)."""
 
+import csv
 import hashlib
+import io
 import json
 from dataclasses import dataclass
 from datetime import date
@@ -186,3 +188,23 @@ def settle_exactly(conn: Connection, bank: Bank, payment: Payment, direction: st
     set_state(conn, payment.id, "SETTLED")
     finish_run(conn, batch_id)
     return batch_id
+
+
+def settlement_file(rows: list[Row], currency: str = "INR") -> bytes:
+    """The file a bank would send for these rows."""
+    out = io.StringIO(newline="")
+    writer = csv.writer(out, lineterminator="\n")
+    writer.writerow(["bank_ref", "our_reference", "type", "amount", "currency"])
+    for row in rows:
+        amount = f"{row.amount_minor // 100}.{row.amount_minor % 100:02d}"
+        kind = "CR" if row.direction == "IN" else "DR"
+        writer.writerow([row.bank_ref, row.our_reference or "", kind, amount, currency])
+    return out.getvalue().encode()
+
+
+def india_today(conn: Connection) -> date:
+    """Today in India, the calendar of value dates (ADR-0008), by the database's clock."""
+    today: date = conn.execute(
+        text("SELECT (now() AT TIME ZONE 'Asia/Kolkata')::date")
+    ).scalar_one()
+    return today

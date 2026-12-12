@@ -41,7 +41,8 @@ NEW_STATES = "'ACCEPTED', 'AWAITING_SETTLEMENT', 'SETTLED', 'MISMATCHED', 'REJEC
 ERROR_MATCHES_STATE = "(state IN ('REJECTED', 'FAILED')) = (error_code IS NOT NULL)"
 TOPICS_BEFORE = "topic IN ('txn.accepted', 'risk.evaluate')"
 TOPICS_AFTER = "topic IN ('txn.accepted', 'risk.evaluate', 'settlement.received')"
-WAITING = "state = 'AWAITING_SETTLEMENT'"
+# Payments a settlement run looks for: those to match, and those it must wait for.
+OPEN = "state IN ('ACCEPTED', 'AWAITING_SETTLEMENT')"
 EXCEPTION_KINDS = (
     "MISSING_INTERNALLY",
     "AMBIGUOUS_MATCH",
@@ -572,7 +573,7 @@ def upgrade() -> None:
             op.f(f"ix_payment_transaction_{column}"),
             "payment_transaction",
             [column],
-            postgresql_where=sa.text(WAITING),
+            postgresql_where=sa.text(OPEN),
         )
 
     op.add_column(

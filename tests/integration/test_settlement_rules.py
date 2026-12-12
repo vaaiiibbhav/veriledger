@@ -47,12 +47,6 @@ def refused(constraint: str) -> Iterator[None]:
     assert constraint_of(caught.value) == constraint
 
 
-@pytest.fixture
-def bank(admin_engine: Engine) -> Bank:
-    with admin_engine.begin() as conn:
-        return open_bank(conn)
-
-
 def fee_entry(conn: Connection, bank: Bank, fee: int) -> UUID:
     return post(conn, [debit(bank.fee_account, fee), credit(bank.account, fee)])
 
