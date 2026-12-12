@@ -8,11 +8,15 @@ import os
 import sys
 from dataclasses import replace
 from typing import Any
+from uuid import UUID
+
+from sqlalchemy import Connection
 
 from veriledger.config import require_database_url, require_env
 from veriledger.db import make_engine
 from veriledger.events import consumer, relay, streams
 from veriledger.events.posting import POSTING
+from veriledger.reconciliation.service import RECONCILIATION, reconcile
 
 CRASHED = 17
 
@@ -39,7 +43,14 @@ def main(point: str) -> None:
         relay.publish_pending(engine, redis)
         return
     subscription = POSTING
-    if point == "worker-before-ack":  # committed, but never acknowledged
+    if point == "reconciliation-before-commit":  # every outcome written, none committed
+
+        def reconcile_then_die(conn: Connection, batch_id: UUID) -> None:
+            reconcile(conn, batch_id)
+            die()
+
+        subscription = replace(RECONCILIATION, handle=reconcile_then_die)
+    elif point == "worker-before-ack":  # committed, but never acknowledged
         consumer._ack = die
     elif point == "worker-in-handler":
         subscription = replace(POSTING, handle=die)

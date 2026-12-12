@@ -183,6 +183,22 @@ def test_without_the_trigger_an_earlier_batch_is_accepted(
     insert_batch(admin_conn, bank, [], value_date=VALUE_DATE - timedelta(days=1))
 
 
+def test_a_batch_reference_is_used_once_per_account(app_engine: Engine, bank: Bank) -> None:
+    with refused("uq_settlement_batch_account_id"), app_engine.begin() as conn:
+        insert_batch(conn, bank, [], batch_ref="same")
+        insert_batch(conn, bank, [], batch_ref="same")
+
+
+def test_without_the_constraint_two_batches_share_a_reference(
+    admin_conn: Connection, bank: Bank
+) -> None:
+    admin_conn.execute(
+        text("ALTER TABLE settlement_batch DROP CONSTRAINT uq_settlement_batch_account_id")
+    )
+    insert_batch(admin_conn, bank, [], batch_ref="same")
+    insert_batch(admin_conn, bank, [], batch_ref="same")
+
+
 def test_a_batch_needs_settlement_terms(app_engine: Engine) -> None:
     with refused("fk_settlement_batch_account_id_settlement_terms"), app_engine.begin() as conn:
         account = open_account(conn, account_type="ASSET", settles_externally=True)
