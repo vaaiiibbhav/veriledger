@@ -63,7 +63,7 @@ The application connects as a role that owns nothing and cannot run DDL. What th
 
 ## Results
 
-**Risk rules** on one [committed synthetic run](eval/runs/risk-rules-seed2026-ba63d1c.json) (seed 2026, 5,070 planted payouts on 153 accounts, starting thresholds):
+**Risk rules** on one [committed synthetic run](eval/runs/risk-rules-seed2026-e4571bb.json) (seed 2026, 5,070 planted payouts on 153 accounts, starting thresholds):
 
 | Rule | Counted per | Caught | False positives | Precision | Recall |
 |---|---|---|---|---|---|
@@ -72,13 +72,13 @@ The application connects as a role that owns nothing and cannot run DDL. What th
 
 The generator plants cases built to slip past each rule and look-alikes it cannot tell apart, so these ratios show which planted patterns are caught. They say nothing about real fraud. The model's quality is not measured.
 
-**Throughput** on one [committed run](eval/runs/benchmark-eda7c07.json): 2,000 payments sent by 8 client threads to one API process, on one Windows machine with 16 CPUs, PostgreSQL and Redis running in Docker Desktop.
+**Throughput** on one [committed run](eval/runs/benchmark-b3a5a34.json): 2,000 payments sent by 8 client threads to one API process, on one Windows machine with 16 CPUs, PostgreSQL and Redis running in Docker Desktop.
 
 | Step | Rate | p50 | p95 | p99 |
 |---|---|---|---|---|
-| The API accepts a payment | 212 a second | 37 ms | 49 ms | 57 ms |
-| The worker posts it | 66 a second | | | |
-| Wait from accepted to posted | | 11.5 s | 19.6 s | 20.4 s |
+| The API accepts a payment | 184 a second | 43 ms | 53 ms | 62 ms |
+| The worker posts it | 57 a second | | | |
+| Wait from accepted to posted | | 13.4 s | 23.0 s | 23.9 s |
 
 One posting worker runs, and every payment draws on the same cash account, which each posting locks, so postings happen one at a time. The API accepts about three times faster, so the wait is time in the queue during the burst. More posting workers would still queue on this one account; for payments that share no account they should help, which is not measured. This describes one machine, not a production capacity.
 
