@@ -1,0 +1,153 @@
+# The public demo: every process, Caddy in front, a nightly backup. See docs/operations.md.
+#   docker compose -f compose.prod.yaml --env-file .env.prod up -d --build --wait
+# Only Caddy publishes ports. Only the migration and backup jobs get the admin login.
+# Images are pinned by the digest of their multi-architecture index (x86-64 and ARM).
+name: veriledger-prod
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+x-app: &app
+  build: .
+  image: veriledger:local
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: *logging
+  environment: &app-env
+    VERILEDGER_DATABASE_URL: postgresql+psycopg://veriledger_app:${VERILEDGER_APP_DB_PASSWORD:?}@postgres:5432/veriledger
+    VERILEDGER_REDIS_URL: redis://redis:6379/0
+  depends_on:
+    migrate: { condition: service_completed_successfully }
+    redis: { condition: service_healthy }
+
+services:
+  postgres:
+    image: postgres:17.12-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_USER: veriledger_admin
+      POSTGRES_DB: veriledger
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      VERILEDGER_APP_DB_PASSWORD: ${VERILEDGER_APP_DB_PASSWORD:?}
+      POSTGRES_INITDB_ARGS: --locale-provider=builtin --builtin-locale=C.UTF-8
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # The app role only: the test database exists in development, never here.
+      - ./docker/postgres/initdb/10-app-role.sh:/docker-entrypoint-initdb.d/10-app-role.sh:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "veriledger_admin", "-d", "veriledger"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:8.10.3-trixie@sha256:91cc9227bca4d2f717b1ad33d2ebba8127c16b0c2ca731dd9e6010d7629227a5
+    restart: unless-stopped
+    logging: *logging
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    <<: *app
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    # The admin login, and nothing else: this service also runs the operator CLI.
+    environment:
+      VERILEDGER_MIGRATIONS_DATABASE_URL: postgresql+psycopg://veriledger_admin:${POSTGRES_PASSWORD:?}@postgres:5432/veriledger
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    <<: *app
+    environment:
+      <<: *app-env
+      VERILEDGER_DEMO_CLIENT_ID: demo
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  relay:
+    <<: *app
+    command: ["python", "-m", "veriledger.events", "relay"]
+
+  posting:
+    <<: *app
+    command: ["python", "-m", "veriledger.events", "posting"]
+
+  risk:
+    <<: *app
+    command: ["python", "-m", "veriledger.risk"]
+
+  # Started with --profile demo once the demo client's key exists (docs/operations.md).
+  demo-traffic:
+    <<: *app
+    profiles: [demo]
+    command: ["python", "-m", "veriledger.demo"]
+    environment:
+      <<: *app-env
+      VERILEDGER_DEMO_API_URL: http://api:8000
+      VERILEDGER_DEMO_API_KEY: ${VERILEDGER_DEMO_API_KEY:-}
+    depends_on:
+      api: { condition: service_healthy }
+
+  caddy:
+    image: caddy:2.10-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    restart: unless-stopped
+    logging: *logging
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      VERILEDGER_DOMAIN: ${VERILEDGER_DOMAIN:?}
+    volumes:
+      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api: { condition: service_healthy }
+
+  backup:
+    image: postgres:17.12-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      PGHOST: postgres
+      PGUSER: veriledger_admin
+      PGDATABASE: veriledger
+      PGPASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes:
+      - backups:/backups
+    entrypoint: ["/bin/sh", "-c"]
+    # A custom-format dump at start and every 24 hours after; dumps older than 7 days go.
+    command:
+      - |
+        while true; do
+          pg_dump --format=custom --file=/backups/veriledger-$$(date -u +%Y%m%dT%H%M%SZ).dump &&
+            find /backups -name 'veriledger-*.dump' -mtime +7 -delete
+          sleep 86400
+        done
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+volumes:
+  pgdata:
+  redis:
+  caddy_data:
+  caddy_config:
+  backups:

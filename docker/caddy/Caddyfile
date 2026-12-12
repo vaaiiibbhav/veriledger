@@ -1,0 +1,34 @@
+# Public paths only: the demo page and its data, the API documentation and a health
+# check. /v1 (any write key moves money between any accounts), /metrics and /ready stay
+# on the internal network.
+{$VERILEDGER_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		X-Frame-Options "DENY"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+
+	@public path /demo/* /docs /openapi.json /health
+	handle @public {
+		reverse_proxy api:8000
+	}
+	handle / {
+		redir * /demo/ 302
+	}
+	handle /demo {
+		redir * /demo/ 308
+	}
+	handle {
+		respond "Not found" 404
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}

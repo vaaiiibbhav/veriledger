@@ -100,3 +100,59 @@ Both scripts use the test database, which the test suite leaves at the newest re
 uv run --env-file .env python eval/risk_eval.py --seed 2026
 uv run --env-file .env python eval/benchmark.py
 ```
+
+## Deployment
+
+The public demo runs everything from `compose.prod.yaml` on one Linux VM with Docker ([ADR-0007](adr/0007-deployment.md)). Only Caddy publishes ports (80 and 443), and it forwards only `/demo/*`, `/docs`, `/openapi.json` and `/health`. Run the commands below from the repository on the VM. `prod` is short for the compose command:
+
+```
+alias prod='docker compose -f compose.prod.yaml --env-file .env.prod'
+```
+
+### First install
+
+With Docker and the Compose plugin installed, ports 80 and 443 open, and a DNS name pointing at the VM:
+
+```
+git clone https://github.com/vaaiiibbhav/veriledger.git
+cd veriledger
+umask 077
+printf 'VERILEDGER_DOMAIN=%s\nPOSTGRES_PASSWORD=%s\nVERILEDGER_APP_DB_PASSWORD=%s\n' \
+  '<the DNS name>' "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > .env.prod
+prod up -d --build --wait
+```
+
+The demo traffic generator is in the `demo` profile, because it needs an API key and only the operator CLI can create one. The `migrate` service holds the admin login, so the CLI runs there. It prints the token once:
+
+```
+prod run --rm --no-deps migrate python -m veriledger.ops create-key --client-id demo --scope transactions:write
+echo 'VERILEDGER_DEMO_API_KEY=<the token>' >> .env.prod
+prod --profile demo up -d --wait
+```
+
+### Update and roll back
+
+```
+git pull
+prod --profile demo up -d --build --wait
+```
+
+The migration job runs, and must succeed, before the API and workers start. To roll back code, check out the previous commit and run the same command. To roll back a migration, first run `prod run --rm --no-deps migrate alembic downgrade <revision>` while the newer code is still checked out. Downgrades refuse to drop tables that hold rows.
+
+### Backups and restore
+
+The `backup` service writes a custom-format `pg_dump` named `veriledger-<UTC time>.dump` to the `backups` volume. It writes one when it starts and one every 24 hours after, and deletes dumps older than seven days. To take one now:
+
+```
+prod exec backup sh -c 'pg_dump --format=custom --file=/backups/veriledger-manual.dump && ls -l /backups'
+```
+
+To restore, stop everything that writes, replace the database, and start again. `--create` recreates the database with its grants and the app role's timeouts:
+
+```
+prod stop demo-traffic risk posting relay api
+prod exec backup sh -c 'dropdb --force veriledger && pg_restore --create --exit-on-error --dbname=postgres /backups/<file>.dump'
+prod --profile demo up -d --wait
+```
+
+To keep a copy off the VM, copy a dump out of the volume with `docker cp "$(prod ps -q backup):/backups/<file>.dump" .` and move it elsewhere.

@@ -1,0 +1,9 @@
+# The image needs pyproject.toml, uv.lock, README.md, alembic.ini, src/ and migrations/.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!alembic.ini
+!src/
+!migrations/
+**/__pycache__
