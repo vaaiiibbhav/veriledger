@@ -134,12 +134,13 @@ services:
     volumes:
       - backups:/backups
     entrypoint: ["/bin/sh", "-c"]
-    # A custom-format dump at start and every 24 hours after; dumps older than 7 days go.
+    # A custom-format dump at start and every 24 hours after. -mtime +6 matches files at
+    # least seven whole days old.
     command:
       - |
         while true; do
           pg_dump --format=custom --file=/backups/veriledger-$$(date -u +%Y%m%dT%H%M%SZ).dump &&
-            find /backups -name 'veriledger-*.dump' -mtime +7 -delete
+            find /backups -name 'veriledger-*.dump' -mtime +6 -delete
           sleep 86400
         done
     depends_on:

@@ -141,17 +141,17 @@ The migration job runs, and must succeed, before the API and workers start. To r
 
 ### Backups and restore
 
-The `backup` service writes a custom-format `pg_dump` named `veriledger-<UTC time>.dump` to the `backups` volume. It writes one when it starts and one every 24 hours after, and deletes dumps older than seven days. To take one now:
+The `backup` service writes a custom-format `pg_dump` named `veriledger-<UTC time>.dump` to the `backups` volume. It writes one when it starts and one every 24 hours after, and deletes dumps once they are seven days old. To take one now:
 
 ```
 prod exec backup sh -c 'pg_dump --format=custom --file=/backups/veriledger-manual.dump && ls -l /backups'
 ```
 
-To restore, stop everything that writes, replace the database, and start again. `--create` recreates the database with its grants and the app role's timeouts:
+To restore, stop everything that writes, including the backup loop, replace the database in a one-off container, and start again. `--create` recreates the database with its grants and the app role's timeouts:
 
 ```
-prod stop demo-traffic risk posting relay api
-prod exec backup sh -c 'dropdb --force veriledger && pg_restore --create --exit-on-error --dbname=postgres /backups/<file>.dump'
+prod stop demo-traffic risk posting relay api backup
+prod run --rm --no-deps --entrypoint sh backup -c 'dropdb --force veriledger && pg_restore --create --exit-on-error --dbname=postgres /backups/<file>.dump'
 prod --profile demo up -d --wait
 ```
 

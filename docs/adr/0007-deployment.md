@@ -10,7 +10,7 @@ VeriLedger has only run on a developer's machine. A live link lets someone see i
 ## Decision
 
 - **One VM, one compose file.** `compose.prod.yaml` runs PostgreSQL, Redis, a one-off migration job, the API, the relay, the posting and risk workers, a demo traffic generator, Caddy and a backup job. Every VeriLedger process runs from one image built from the repository. Base images are pinned by the digest of their multi-architecture index, so the same files build on x86-64 and ARM.
-- **Only a read-only page is public.** Caddy terminates HTTPS, with certificates from Let's Encrypt. It forwards only `/demo/*`, `/docs`, `/openapi.json` and `/health`, and answers everything else with 404. `/v1`, `/metrics` and `/ready` are reachable only on the compose network, and PostgreSQL and Redis publish no ports.
+- **Only a read-only page is public.** Caddy terminates HTTPS, with certificates from Let's Encrypt. It forwards only `/demo/*`, `/docs`, `/openapi.json` and `/health`, and answers everything else with 404. `/v1`, `/metrics` and `/ready` are reachable only on the compose network, and PostgreSQL and Redis publish no ports. Caddy's ports 80 and 443 are the only exception to the rule that compose ports bind to 127.0.0.1, which still holds for `compose.yaml`.
 - **The demo page shows real postings of synthetic traffic.**
   - A generator submits a small payment to the real API every two minutes, as the client `demo`. About one round in fourteen repeats a payout and one in twenty overdraws a wallet, so flags and rejections appear.
   - `GET /demo/activity` reads that client's latest 25 payments, with their journal lines and flags, as the app role. It reads the database at most once every 5 seconds, however many visitors there are.
@@ -35,9 +35,8 @@ VeriLedger has only run on a developer's machine. A live link lets someone see i
 
 - The demo shows the system running end to end. It is not a load test, and nothing on it is measured.
 - One VM is a single point of failure. Rebuilding it is one command plus a restore.
+- For about two days after the first start, the velocity rule flags most payouts, because the wallets are new and have no history to compare with (README, Limits).
 - The data only grows. At one payment every two minutes this is small, but nothing prunes it.
 - Oracle may reclaim a VM whose CPU, network and memory use all stay under 20% for seven days. This demo will be that quiet, and no load is faked to prevent it.
-- Before release, the stack was run locally from empty volumes, with these results:
-  - The public paths answered and the others returned 404.
-  - Redis and then PostgreSQL were restarted during a burst of 200 payments. Every payment was stored once and settled once. No outbox event stayed open or was published twice, and nothing was dead-lettered.
-  - A backup was restored over a dropped database. Every row count, every account balance, the database grants, the role settings, and every trigger, constraint, function and grant matched.
+- CI builds the image on x86-64 and ARM, and runs the first-install steps of the runbook against the production stack: the public paths answer, the others return 404, the app containers run as non-root, and the first demo payment posts.
+- Two checks were run by hand before release, not in CI. Redis and then PostgreSQL were restarted during a burst of payments, after which no payment was missing, stored twice or left unposted, and no event was left open or dead-lettered. A backup was restored over a dropped database, after which the row counts, the balances, the grants, the role settings and the schema objects matched the original.
