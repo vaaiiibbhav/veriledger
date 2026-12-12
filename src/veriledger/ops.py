@@ -4,8 +4,11 @@
     python -m veriledger.ops revoke-key --key-id 0123456789abcdef
     python -m veriledger.ops create-account --code CASH --name Cash --type ASSET --currency INR
     python -m veriledger.ops set-threshold --rule VELOCITY_SPIKE --set min_count=8
+    python -m veriledger.ops set-settlement-terms --account <id> --fee-account <id> \
+        --fee-tolerance-minor 500 --settle-within-days 2
 
-Key and threshold commands need the admin URL (ADR-0005). Accounts use the app URL.
+Key, threshold and settlement-terms commands need the admin URL (ADR-0005, ADR-0008).
+Accounts use the app URL.
 """
 
 import argparse
@@ -13,8 +16,10 @@ import json
 import sys
 from collections.abc import Mapping, Sequence
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import Engine, func, insert, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
 from veriledger.api.auth import SCOPES, new_key
@@ -23,7 +28,9 @@ from veriledger.audit import set_actor
 from veriledger.config import ConfigError, require_database_url
 from veriledger.db import make_engine
 from veriledger.ledger import errors, service
-from veriledger.ledger.models import AccountType
+from veriledger.ledger.models import Account, AccountType
+from veriledger.ledger.service import domain_errors
+from veriledger.reconciliation.models import SettlementTerms
 from veriledger.risk.engine import parse_params
 from veriledger.risk.models import RiskRuleConfig, RuleCode
 
@@ -75,6 +82,48 @@ def set_thresholds(
     return updated
 
 
+def set_settlement_terms(
+    admin_engine: Engine,
+    *,
+    account_id: UUID,
+    fee_account_id: UUID,
+    fee_tolerance_minor: int,
+    settle_within_days: int,
+) -> dict[str, Any]:
+    """Create or replace an external account's settlement terms. A change waits for any
+    import or run on the account to finish, since those lock the terms row."""
+    terms = {
+        "fee_account_id": fee_account_id,
+        "fee_tolerance_minor": fee_tolerance_minor,
+        "settle_within_days": settle_within_days,
+    }
+    with domain_errors(), admin_engine.begin() as conn:
+        set_actor(conn, ACTOR)
+        currency = conn.execute(
+            select(Account.currency).where(Account.id == account_id)
+        ).scalar_one_or_none()
+        if currency is None:
+            raise errors.AccountNotFoundError
+        conn.execute(
+            pg_insert(SettlementTerms)
+            .values(account_id=account_id, currency=currency, **terms)
+            .on_conflict_do_update(index_elements=["account_id"], set_=terms)
+        )
+    return {"account_id": str(account_id), "currency": currency} | terms
+
+
+def _set_settlement_terms(engine: Engine, args: argparse.Namespace) -> int:
+    terms = set_settlement_terms(
+        engine,
+        account_id=args.account,
+        fee_account_id=args.fee_account,
+        fee_tolerance_minor=args.fee_tolerance_minor,
+        settle_within_days=args.settle_within_days,
+    )
+    sys.stdout.write(json.dumps(terms, default=str) + "\n")
+    return 0
+
+
 def _set_threshold(engine: Engine, args: argparse.Namespace) -> int:
     updated = set_thresholds(engine, RuleCode(args.rule), dict(args.set))
     sys.stdout.write(json.dumps(updated) + "\n")
@@ -111,6 +160,7 @@ def _create_account(engine: Engine, args: argparse.Namespace) -> int:
         account_type=AccountType(args.type),
         currency=args.currency,
         allow_negative=args.allow_negative,
+        settles_externally=args.settles_externally,
         actor=ACTOR,
     )
     sys.stdout.write(f"{account_id}\n")
@@ -143,7 +193,17 @@ def _parser() -> argparse.ArgumentParser:
     account.add_argument("--type", choices=[t.value for t in AccountType], required=True)
     account.add_argument("--currency", required=True)
     account.add_argument("--allow-negative", action="store_true")
+    account.add_argument(
+        "--settles-externally", action="store_true", help="a balance held at a bank (ADR-0008)"
+    )
     account.set_defaults(run=_create_account, url=APP_URL)
+
+    terms = commands.add_parser("set-settlement-terms", help="set how an external account settles")
+    terms.add_argument("--account", type=UUID, required=True)
+    terms.add_argument("--fee-account", type=UUID, required=True)
+    terms.add_argument("--fee-tolerance-minor", type=int, required=True)
+    terms.add_argument("--settle-within-days", type=int, required=True)
+    terms.set_defaults(run=_set_settlement_terms, url=ADMIN_URL)
     return parser
 
 
