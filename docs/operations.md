@@ -73,10 +73,10 @@ uv run --env-file .env python -m veriledger.ops set-threshold --rule VELOCITY_SP
 
 | Role | Used by | Can |
 |---|---|---|
-| `veriledger_admin` | Alembic, the init script, the operator CLI's key and threshold commands (and tests, on the test database only) | everything (superuser) |
+| `veriledger_admin` | Alembic, the init scripts, the operator CLI's key and threshold commands (and tests, on the test database only) | everything (superuser) |
 | `veriledger_app` | API and workers, the operator CLI's account command | only what each migration grants. Not a superuser, owns nothing, cannot run DDL or disable triggers. Its sessions have lock, statement and idle timeouts |
 
-The init scripts in `docker/postgres/initdb/` run only when the data volume is empty. `docker compose down -v` resets it, deleting all local data.
+The init scripts in `docker/postgres/initdb/` run only when the data volume is empty: `10-app-role.sh` everywhere, `20-test-database.sh` in development and CI only. `docker compose down -v` resets it, deleting all local data.
 
 ## Checks (all run in CI)
 
