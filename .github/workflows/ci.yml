@@ -76,7 +76,9 @@ jobs:
           done
           echo "the demo's first payment was not posted within a minute"; exit 1
       - if: failure()
-        run: docker compose -f compose.prod.yaml --profile demo logs
+        run: |
+          sudo ss -ltnup '( sport = :80 or sport = :443 )'
+          docker compose -f compose.prod.yaml --profile demo logs
 
   # The demo VM is ARM. GitHub's ARM runners serve public repositories only, so this
   # job is skipped while the repository is private.

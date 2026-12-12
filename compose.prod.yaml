@@ -112,7 +112,6 @@ services:
     ports:
       - "80:80"
       - "443:443"
-      - "443:443/udp"
     environment:
       VERILEDGER_DOMAIN: ${VERILEDGER_DOMAIN:?}
     volumes:

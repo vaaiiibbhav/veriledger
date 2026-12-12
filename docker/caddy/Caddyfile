@@ -1,6 +1,13 @@
 # Public paths only: the demo page and its data, the API documentation and a health
 # check. /v1 (any write key moves money between any accounts), /metrics and /ready stay
 # on the internal network.
+# HTTP/1.1 and HTTP/2 only: HTTP/3 would need UDP 443 published too.
+{
+	servers {
+		protocols h1 h2
+	}
+}
+
 {$VERILEDGER_DOMAIN} {
 	encode zstd gzip
 
