@@ -145,7 +145,9 @@ def settlement_lines(chance: random.Random, waiting: Sequence[Waiting]) -> list[
             amount += FEE_TOLERANCE_MINOR + chance.randint(1, 10_000)
         lines.append(BankLine(f"UTR{uuid4().hex[:16]}", str(payment.id), direction, amount))
     if chance.random() < 0.1:
-        lines.append(BankLine(f"UTR{uuid4().hex[:16]}", "", "IN", chance.randint(1, 99) * 1_000))
+        # Paise, which no demo payment has, so that it cannot pass for one by amount.
+        amount = chance.randint(10, 999) * 100 + chance.randint(1, 99)
+        lines.append(BankLine(f"UTR{uuid4().hex[:16]}", "", "IN", amount))
     return lines
 
 

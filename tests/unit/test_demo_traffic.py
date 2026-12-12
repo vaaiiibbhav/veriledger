@@ -111,3 +111,11 @@ def test_bank_files_bring_exact_fee_mismatched_unknown_and_left_out_lines() -> N
         if any(not line.reference for line in lines):
             seen.add("unknown")
     assert seen == {"exact", "fee", "mismatch", "unknown", "left out"}
+
+
+def test_an_unknown_line_can_never_pass_for_a_demo_payment() -> None:
+    """Every demo payment is whole rupees, so an unknown line with paise cannot be paired
+    with a payment by amount, and stays unknown."""
+    unknown = [line for lines in files() for line in lines if not line.reference]
+    assert unknown
+    assert all(line.amount_minor % 100 for line in unknown)
