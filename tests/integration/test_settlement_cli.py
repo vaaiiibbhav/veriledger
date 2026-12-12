@@ -106,12 +106,20 @@ def test_setting_terms_needs_the_admin_login(
     assert "VERILEDGER_MIGRATIONS_DATABASE_URL" in capsys.readouterr().err
 
 
-def import_file(bank: Bank, path: Path, value_date: date, ref: str = "cli") -> int:
+def code_of(engine: Engine, bank: Bank) -> str:
+    with engine.connect() as conn:
+        code: str = conn.execute(
+            text("SELECT code FROM account WHERE id = :id"), {"id": bank.account}
+        ).scalar_one()
+        return code
+
+
+def import_file(account: str, path: Path, value_date: date, ref: str = "cli") -> int:
     return reconciliation_cli.main(
         [
             "import",
             "--account",
-            str(bank.account),
+            account,
             "--batch-ref",
             ref,
             "--value-date",
@@ -134,9 +142,10 @@ def test_a_file_is_imported_once_and_its_exceptions_are_reported(
     path = tmp_path / "settlement.csv"
     path.write_bytes(settlement_file([row_for(payment), Row("b-2", "OUT", 99)]))
 
-    assert import_file(bank, path, today) == 0
+    code = code_of(app_engine, bank)
+    assert import_file(code, path, today) == 0
     batch = UUID(capsys.readouterr().out.strip())
-    assert import_file(bank, path, today) == 0
+    assert import_file(code, path, today) == 0
     assert capsys.readouterr().out.strip() == f"{batch} (already imported)"
 
     with domain_errors(), app_engine.begin() as conn:
@@ -153,13 +162,13 @@ def test_a_file_is_imported_once_and_its_exceptions_are_reported(
 
 
 def test_a_bad_file_is_refused_without_repeating_its_content(
-    cli: None, bank: Bank, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    cli: None, app_engine: Engine, bank: Bank, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = tmp_path / "settlement.csv"
     path.write_text(
         "bank_ref,our_reference,type,amount,currency\nb-1,,CR,SECRET,INR\n", encoding="utf-8"
     )
-    assert import_file(bank, path, date(2026, 12, 1)) == 1
+    assert import_file(code_of(app_engine, bank), path, date(2026, 12, 1)) == 1
     error = capsys.readouterr().err
     assert error.startswith("line 2, amount:")
     assert "SECRET" not in error
@@ -168,8 +177,17 @@ def test_a_bad_file_is_refused_without_repeating_its_content(
 def test_an_import_for_an_account_without_terms_is_refused(
     cli: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    account, _ = create_account(capsys, "ASSET")
+    _, code = create_account(capsys, "ASSET")
     path = tmp_path / "settlement.csv"
     path.write_bytes(settlement_file([]))
-    assert import_file(Bank(account, account), path, date(2026, 12, 1)) == 1
+    assert import_file(code, path, date(2026, 12, 1)) == 1
     assert "NO_SETTLEMENT_TERMS" in capsys.readouterr().err
+
+
+def test_an_import_for_an_unknown_account_is_refused(
+    cli: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "settlement.csv"
+    path.write_bytes(settlement_file([]))
+    assert import_file(f"NOPE-{uuid4()}", path, date(2026, 12, 1)) == 1
+    assert "ACCOUNT_NOT_FOUND" in capsys.readouterr().err

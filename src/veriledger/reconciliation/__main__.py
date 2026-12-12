@@ -1,7 +1,7 @@
 """Settlement commands, all as the app role (ADR-0008):
 
     python -m veriledger.reconciliation worker
-    python -m veriledger.reconciliation import --account <id> --batch-ref <ref> \\
+    python -m veriledger.reconciliation import --account DEMO-BANK --batch-ref <ref> \\
         --value-date 2026-12-10 settlement.csv
     python -m veriledger.reconciliation exceptions --batch <id>
 
@@ -24,12 +24,13 @@ from sqlalchemy import Engine, text
 from veriledger.config import ConfigError, require_database_url
 from veriledger.db import make_engine
 from veriledger.events import consumer, loop
-from veriledger.ledger.errors import LedgerError
+from veriledger.ledger.errors import AccountNotFoundError, LedgerError
 from veriledger.reconciliation.parsing import MAX_FILE_BYTES, SettlementFileError
 from veriledger.reconciliation.service import RECONCILIATION, import_batch
 
 ACTOR = "ops-cli"
 
+ACCOUNT = text("SELECT id FROM account WHERE code = :code")
 EXCEPTIONS = text(
     "SELECT x.kind, l.line_number, l.bank_ref, x.payment_id, x.evidence "
     "FROM reconciliation_exception x "
@@ -51,9 +52,13 @@ def reconciliation_steps(engine: Engine, redis: Redis) -> loop.Step:
 def _import(engine: Engine, args: argparse.Namespace) -> int:
     with Path(args.file).open("rb") as file:
         data = file.read(MAX_FILE_BYTES + 1)  # one byte more, so the parser refuses it
+    with engine.connect() as conn:
+        account = conn.execute(ACCOUNT, {"code": args.account}).scalar_one_or_none()
+    if account is None:
+        raise AccountNotFoundError
     result = import_batch(
         engine,
-        account_id=args.account,
+        account_id=account,
         batch_ref=args.batch_ref,
         value_date=args.value_date,
         data=data,
@@ -80,7 +85,7 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("worker", help="reconcile imported batches as they arrive")
 
     load = commands.add_parser("import", help="store a bank's settlement file")
-    load.add_argument("--account", type=UUID, required=True)
+    load.add_argument("--account", required=True, metavar="CODE")
     load.add_argument("--batch-ref", required=True)
     load.add_argument("--value-date", type=date.fromisoformat, required=True)
     load.add_argument("file")
