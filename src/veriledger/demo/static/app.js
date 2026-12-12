@@ -12,6 +12,18 @@ const FLAGS = {
   DUPLICATE_PAYOUT: "Same payee, same amount, minutes apart",
   VELOCITY_SPIKE: "Unusually many payouts this hour",
 };
+const NOTES = {
+  LATE_SETTLEMENT: "The bank settled it later than its terms allow",
+  MISSING_IN_SETTLEMENT: "Missing from the bank's files for longer than its terms allow",
+};
+const EXCEPTIONS = {
+  MISSING_INTERNALLY: "for no payment of ours",
+  AMBIGUOUS_MATCH: "matching more than one payment",
+  AMOUNT_MISMATCH: "with a different amount",
+  DUPLICATE_SETTLEMENT: "for a payment already settled",
+  LATE_SETTLEMENT: "settled late",
+  MISSING_IN_SETTLEMENT: "payments missing",
+};
 let seen = null;
 
 function el(tag, className, text) {
@@ -40,7 +52,13 @@ function outcome(p) {
   }
   if (p.state === "FAILED") return el("p", "outcome refused", "Failed: every posting attempt ended in an error");
   const seconds = (Date.parse(p.posted_at) - Date.parse(p.accepted_at)) / 1000;
-  return el("p", "outcome", "Posted " + seconds.toFixed(1) + " s after it was accepted");
+  const posted = "Posted " + seconds.toFixed(1) + " s after it was accepted";
+  if (p.state === "AWAITING_SETTLEMENT") return el("p", "outcome", posted + "; waiting for the bank's file");
+  if (p.state === "MISMATCHED") return el("p", "outcome refused", posted + "; the bank's file has a different amount, held for review");
+  if (!p.settlement) return el("p", "outcome", posted);
+  const fee = p.settlement.fee_minor ? ", less a bank fee of " + amount(p.settlement.fee_minor) + " posted to fees" : "";
+  const how = p.settlement.method === "UNREFERENCED" ? " (matched by amount and date)" : "";
+  return el("p", "outcome", posted + "; settled by the bank's file" + how + fee);
 }
 
 function entry(p, fresh) {
@@ -63,6 +81,12 @@ function entry(p, fresh) {
   }
   item.append(lines, outcome(p));
 
+  if (p.settlement_notes.length) {
+    const note = el("aside", "note");
+    note.append(el("strong", "", "Settlement exception"));
+    for (const n of p.settlement_notes) note.append(el("span", "", NOTES[n] || n));
+    item.append(note);
+  }
   if (p.flags.length) {
     const note = el("aside", "note");
     note.append(el("strong", "", "Flagged for review"));
@@ -74,12 +98,23 @@ function entry(p, fresh) {
   return item;
 }
 
+function file(f) {
+  const item = el("li", "file");
+  const exceptions = Object.entries(f.exceptions).map(([kind, n]) => n + " " + (EXCEPTIONS[kind] || kind));
+  const summary = f.lines + (f.lines === 1 ? " line" : " lines") + ", " + f.matched + " matched" +
+    (exceptions.length ? "; exceptions: " + exceptions.join(", ") : "") +
+    (f.reconciled ? "" : "; reconciling");
+  item.append(el("span", "file-ref", f.batch_ref), el("span", "date", f.value_date), el("span", "file-summary", summary));
+  return item;
+}
+
 async function refresh() {
   const status = document.getElementById("status");
   try {
     const response = await fetch("/demo/activity", { headers: { Accept: "application/json" } });
     if (!response.ok) throw new Error(String(response.status));
-    const { payments } = await response.json();
+    const { payments, files } = await response.json();
+    document.getElementById("files").replaceChildren(...files.map(file));
     const journal = document.getElementById("journal");
     journal.querySelectorAll(".entry, .empty").forEach((node) => node.remove());
     if (!payments.length) journal.append(el("p", "empty", "No payments yet. The first arrives within a couple of minutes."));

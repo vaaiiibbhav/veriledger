@@ -11,7 +11,7 @@
 <body>
 <header class="masthead">
   <h1>VeriLedger</h1>
-  <p class="lede">A live journal of payments posting into a double-entry ledger. A generator submits a synthetic payment through the real API every couple of minutes; workers post it, and the risk worker marks anything that looks unusual.</p>
+  <p class="lede">A live journal of payments posting into a double-entry ledger. A generator submits a synthetic payment through the real API every couple of minutes; workers post it, and the risk worker marks anything that looks unusual. Then a synthetic bank sends a settlement file, and the reconciliation worker matches it to the payments.</p>
   <p class="status" id="status" role="status">Loading the journal…</p>
 </header>
 
@@ -21,6 +21,11 @@
       <span></span><span></span><span class="figure">Debit</span><span class="figure">Credit</span>
     </div>
   </div>
+  <section class="bank" aria-labelledby="bank-title">
+    <h2 id="bank-title">Bank settlement files</h2>
+    <p class="status">Each file is matched line by line. Whatever does not agree becomes an exception for a person to review; nothing is guessed.</p>
+    <ol class="files" id="files"></ol>
+  </section>
 </main>
 
 <footer class="colophon">

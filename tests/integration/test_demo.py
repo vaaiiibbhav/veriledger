@@ -1,16 +1,20 @@
 """The public demo page: off unless configured, read-only, and limited to one client."""
 
+import random
 from collections.abc import Iterator
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from ledger_sql import Payment, insert_payment, open_account, post, set_state
+from settlement_sql import Bank, Row, india_today, settlement_file
 from sqlalchemy import URL, Connection, Engine, text
 
 from veriledger.app import create_app
 from veriledger.config import Settings
 from veriledger.demo import routes, traffic
+from veriledger.ledger.service import domain_errors
+from veriledger.reconciliation.service import import_batch, reconcile
 
 
 def demo_client(app_test_url: URL, redis_test_url: str, client_id: str | None) -> TestClient:
@@ -149,4 +153,95 @@ def test_activity_is_read_from_the_database_at_most_once_per_interval(
 def test_the_traffic_generator_opens_its_accounts_once(app_engine: Engine) -> None:
     first, again = traffic.open_accounts(app_engine), traffic.open_accounts(app_engine)
     assert first == again
-    assert len({first.cash, *first.wallets.values()}) == 1 + len(traffic.WALLETS)
+    assert len({first.bank, *first.wallets.values()}) == 1 + len(traffic.WALLETS)
+    with app_engine.connect() as conn:
+        external = conn.execute(
+            text("SELECT code FROM account WHERE settles_externally AND code LIKE 'DEMO-%'")
+        ).scalars()
+        assert list(external) == [traffic.BANK]
+
+
+def waiting_on(conn: Connection, bank: Bank, client_id: str, amount: int = 100) -> UUID:
+    """A demo client's deposit, posted and waiting for the bank's file."""
+    wallet = open_account(conn, allow_negative=True)
+    payment = insert_payment(
+        conn,
+        client_id=client_id,
+        debit_account_id=bank.account,
+        credit_account_id=wallet,
+        amount_minor=amount,
+    )
+    post(conn, Payment(payment, bank.account, wallet, amount).lines, payment=payment)
+    set_state(conn, payment, "AWAITING_SETTLEMENT")
+    return payment
+
+
+def test_activity_shows_each_payments_settlement_and_the_latest_bank_files(
+    client: TestClient, app_engine: Engine, bank: Bank, demo_id: str
+) -> None:
+    with app_engine.begin() as conn:
+        settled = waiting_on(conn, bank, demo_id)
+        waiting = waiting_on(conn, bank, demo_id, amount=200)
+        today = india_today(conn)
+    batch = import_batch(
+        app_engine,
+        account_id=bank.account,
+        batch_ref="demo-file",
+        value_date=today,
+        data=settlement_file([Row("b-1", "IN", 100, str(settled)), Row("b-2", "OUT", 7)]),
+        actor="demo",
+    ).batch_id
+    with domain_errors(), app_engine.begin() as conn:
+        reconcile(conn, batch)
+
+    shown = client.get("/demo/activity").json()
+    by_id = {p["id"]: p for p in shown["payments"]}
+    assert by_id[str(settled)]["state"] == "SETTLED"
+    assert by_id[str(settled)]["settlement"] == {"method": "EXACT", "fee_minor": 0}
+    assert by_id[str(waiting)]["state"] == "AWAITING_SETTLEMENT"
+    assert by_id[str(waiting)]["settlement"] is None
+    assert shown["files"] == [
+        {
+            "batch_ref": "demo-file",
+            "value_date": today.isoformat(),
+            "lines": 2,
+            "matched": 1,
+            "exceptions": {"MISSING_INTERNALLY": 1},
+            "reconciled": True,
+        }
+    ]
+
+
+class Steady(random.Random):
+    """Draws that make every line of a bank file an exact one."""
+
+    def random(self) -> float:
+        return 0.5
+
+
+def test_the_traffic_generator_settles_waiting_payments_through_a_bank_file(
+    admin_engine: Engine, app_engine: Engine
+) -> None:
+    accounts = traffic.open_accounts(app_engine)
+    with admin_engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO settlement_terms SELECT b.id, 'INR', f.id, 500, 2 "
+                "FROM account b, account f WHERE b.code = :bank AND f.code = :fees "
+                "ON CONFLICT DO NOTHING"
+            ),
+            {"bank": traffic.BANK, "fees": traffic.BANK_FEES},
+        )
+    bank = Bank(accounts.bank, accounts.bank)
+    with app_engine.begin() as conn:
+        payment = waiting_on(conn, bank, "demo")
+
+    batch = traffic.settle(app_engine, Steady(), accounts)
+    assert batch is not None
+    with domain_errors(), app_engine.begin() as conn:
+        reconcile(conn, batch)
+        state = conn.execute(
+            text("SELECT state FROM payment_transaction WHERE id = :id"), {"id": payment}
+        ).scalar_one()
+    assert state == "SETTLED"
+    assert traffic.settle(app_engine, Steady(), accounts) is None  # nothing left to settle

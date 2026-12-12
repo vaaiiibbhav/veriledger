@@ -122,9 +122,11 @@ printf 'VERILEDGER_DOMAIN=%s\nPOSTGRES_PASSWORD=%s\nVERILEDGER_APP_DB_PASSWORD=%
 prod up -d --build --wait
 ```
 
-The demo traffic generator is in the `demo` profile, because it needs an API key and only the operator CLI can create one. The `migrate` service holds the admin login, so the CLI runs there. It prints the token once:
+The demo traffic generator is in the `demo` profile, because it needs an API key and only the operator CLI can create one. The `migrate` service holds the admin login, so the CLI runs there. The generator also plays the bank behind `DEMO-BANK`, so that account needs settlement terms first ([ADR-0008](adr/0008-settlement-and-reconciliation.md)). Open the demo's accounts as the app role, set the terms, and create the key, which is printed once:
 
 ```
+prod run --rm --no-deps api python -m veriledger.demo accounts
+prod run --rm --no-deps migrate python -m veriledger.ops set-settlement-terms --account DEMO-BANK --fee-account DEMO-BANK-FEES --fee-tolerance-minor 500 --settle-within-days 2
 prod run --rm --no-deps migrate python -m veriledger.ops create-key --client-id demo --scope transactions:write
 echo 'VERILEDGER_DEMO_API_KEY=<the token>' >> .env.prod
 prod --profile demo up -d --wait
@@ -150,7 +152,7 @@ prod exec backup sh -c 'pg_dump --format=custom --file=/backups/veriledger-manua
 To restore, stop everything that writes, including the backup loop, replace the database in a one-off container, and start again. `--create` recreates the database with its grants and the app role's timeouts:
 
 ```
-prod stop demo-traffic risk posting relay api backup
+prod stop demo-traffic reconciliation risk posting relay api backup
 prod run --rm --no-deps --entrypoint sh backup -c 'dropdb --force veriledger && pg_restore --create --exit-on-error --dbname=postgres /backups/<file>.dump'
 prod --profile demo up -d --wait
 ```

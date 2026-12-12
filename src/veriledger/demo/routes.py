@@ -1,5 +1,5 @@
 """A read-only page showing the demo client's latest payments as they post, with their
-ledger lines and risk flags.
+ledger lines, risk flags and settlement, and the bank files for their accounts.
 
 The app mounts it only when VERILEDGER_DEMO_CLIENT_ID is set. It reads as the app role,
 shows only that client's payments, and the page inserts every value as text."""
@@ -14,7 +14,7 @@ from uuid import UUID
 
 from fastapi import APIRouter
 from fastapi.responses import FileResponse, JSONResponse
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, select, text
 
 from veriledger.intake.models import PaymentTransaction
 from veriledger.ledger.models import Account, JournalEntry, JournalLine
@@ -22,6 +22,7 @@ from veriledger.risk.models import Anomaly
 
 STATIC = Path(__file__).parent / "static"
 LATEST = 25
+LATEST_FILES = 5
 CACHE_SECONDS = 5.0
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
@@ -37,8 +38,32 @@ _FILES = {
 }
 
 
+SETTLEMENT = text(
+    "SELECT payment_id, method, fee_minor FROM settlement_match WHERE payment_id = ANY(:ids)"
+)
+PAYMENT_EXCEPTIONS = text(
+    "SELECT payment_id, kind FROM reconciliation_exception "
+    "WHERE payment_id = ANY(:ids) AND kind IN ('LATE_SETTLEMENT', 'MISSING_IN_SETTLEMENT') "
+    "ORDER BY id"
+)
+# The latest files for the external accounts among those payments, with how each ended.
+FILES = text(
+    "SELECT b.batch_ref, b.value_date, b.line_count AS lines,"
+    " (SELECT count(*) FROM settlement_match m JOIN settlement_line l"
+    "   ON l.id = m.settlement_line_id WHERE l.batch_id = b.id) AS matched,"
+    " (SELECT coalesce(jsonb_object_agg(kind, n), '{}') FROM (SELECT x.kind, count(*) AS n"
+    "   FROM reconciliation_exception x WHERE x.batch_id = b.id GROUP BY x.kind) counted)"
+    "  AS exceptions,"
+    " EXISTS (SELECT 1 FROM reconciliation_run r WHERE r.batch_id = b.id) AS reconciled "
+    "FROM settlement_batch b JOIN account a ON a.id = b.account_id "
+    "WHERE a.settles_externally AND a.id = ANY(:accounts) "
+    "ORDER BY b.imported_at DESC, b.id LIMIT :limit"
+)
+
+
 def activity(engine: Engine, client_id: str) -> dict[str, Any]:
-    """The client's latest payments, newest first, each with its entry's lines and flags."""
+    """The client's latest payments, newest first, each with its entry's lines, flags and
+    settlement, and the latest bank files for their accounts."""
     pay = PaymentTransaction
     with engine.connect() as conn:
         payments = conn.execute(
@@ -87,6 +112,18 @@ def activity(engine: Engine, client_id: str) -> dict[str, Any]:
                 select(Account.id, Account.code).where(Account.id.in_(accounts))
             )
         }
+        ids = [p.id for p in payments]
+        settled = {
+            row.payment_id: {"method": row.method, "fee_minor": row.fee_minor}
+            for row in conn.execute(SETTLEMENT, {"ids": ids})
+        }
+        noted: dict[UUID, list[str]] = defaultdict(list)
+        for row in conn.execute(PAYMENT_EXCEPTIONS, {"ids": ids}):
+            noted[row.payment_id].append(row.kind)
+        files = [
+            row._asdict() | {"value_date": row.value_date.isoformat()}
+            for row in conn.execute(FILES, {"accounts": list(accounts), "limit": LATEST_FILES})
+        ]
 
     def shown(p: Any) -> dict[str, Any]:
         entry = entries.get(p.id)
@@ -104,9 +141,11 @@ def activity(engine: Engine, client_id: str) -> dict[str, Any]:
             "posted_at": entry.posted_at.isoformat() if entry else None,
             "lines": lines[entry.id] if entry else [],
             "flags": flags[entry.id] if entry else [],
+            "settlement": settled.get(p.id),
+            "settlement_notes": noted[p.id],
         }
 
-    return {"payments": [shown(p) for p in payments]}
+    return {"payments": [shown(p) for p in payments], "files": files}
 
 
 def _cached(compute: Callable[[], dict[str, Any]]) -> Callable[[], dict[str, Any]]:
