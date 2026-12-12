@@ -23,6 +23,7 @@ uv run --env-file .env uvicorn veriledger.app:create_app --factory --host 127.0.
 uv run --env-file .env python -m veriledger.events relay
 uv run --env-file .env python -m veriledger.events posting
 uv run --env-file .env python -m veriledger.risk
+uv run --env-file .env python -m veriledger.reconciliation worker
 ```
 
 Create two accounts and an API key. Each command prints the new id or token. The token is shown only once.
@@ -52,6 +53,25 @@ foreach ($n in 1, 2) {
 (Invoke-RestMethod -Uri http://127.0.0.1:8000/v1/risk/signals -Headers @{ Authorization = "Bearer <token>" }).signals
 ```
 
+## Settlement
+
+A payment that touches an account held at a bank waits in `AWAITING_SETTLEMENT` until the bank's file confirms it ([ADR-0008](adr/0008-settlement-and-reconciliation.md)). Open the bank account with `--settles-externally`, open an `EXPENSE` account for its fees, and set the bank's terms: how far a received amount may fall short as a fee, and how many days the bank may take.
+
+```
+uv run --env-file .env python -m veriledger.ops create-account --code BANK --name Bank --type ASSET --currency INR --allow-negative --settles-externally
+uv run --env-file .env python -m veriledger.ops create-account --code BANK-FEES --name "Bank fees" --type EXPENSE --currency INR --allow-negative
+uv run --env-file .env python -m veriledger.ops set-settlement-terms --account BANK --fee-account BANK-FEES --fee-tolerance-minor 500 --settle-within-days 2
+```
+
+A file is CSV with the header `bank_ref,our_reference,type,amount,currency`. `type` is `CR` for money in and `DR` for money out, `amount` has at most two decimal places, and `our_reference` is the payment id when the bank has it. Import it with the bank's batch reference and value date; the reconciliation worker then matches it. Files of one account must arrive in value-date order, and importing the same file again does nothing.
+
+```
+uv run --env-file .env python -m veriledger.reconciliation import --account BANK --batch-ref 2026-12-10-001 --value-date 2026-12-10 settlement.csv
+uv run --env-file .env python -m veriledger.reconciliation exceptions --batch <batch id>
+```
+
+`exceptions` prints one JSON object per line: the kind, the bank line and the payment it concerns. Nothing resolves an exception yet.
+
 ## Operator CLI
 
 `python -m veriledger.ops` is run by hand and never imported by the API or the workers.
@@ -62,6 +82,7 @@ foreach ($n in 1, 2) {
 | `create-key --client-id <id> --scope <scope>...` | admin |
 | `revoke-key --key-id <id>` (the middle part of the token) | admin |
 | `set-threshold --rule <code> --set <name>=<value>` | admin |
+| `set-settlement-terms --account <code> --fee-account <code> --fee-tolerance-minor <n> --settle-within-days <n>` | admin |
 
 A threshold change is audited, and every flag keeps the thresholds that raised it:
 
@@ -73,8 +94,8 @@ uv run --env-file .env python -m veriledger.ops set-threshold --rule VELOCITY_SP
 
 | Role | Used by | Can |
 |---|---|---|
-| `veriledger_admin` | Alembic, the init scripts, the operator CLI's key and threshold commands (and tests, on the test database only) | everything (superuser) |
-| `veriledger_app` | API and workers, the operator CLI's account command | only what each migration grants. Not a superuser, owns nothing, cannot run DDL or disable triggers. Its sessions have lock, statement and idle timeouts |
+| `veriledger_admin` | Alembic, the init scripts, the operator CLI's key, threshold and settlement-terms commands (and tests, on the test database only) | everything (superuser) |
+| `veriledger_app` | API and workers, the operator CLI's account command, settlement imports | only what each migration grants. Not a superuser, owns nothing, cannot run DDL or disable triggers. Its sessions have lock, statement and idle timeouts |
 
 The init scripts in `docker/postgres/initdb/` run only when the data volume is empty: `10-app-role.sh` everywhere, `20-test-database.sh` in development and CI only. `docker compose down -v` resets it, deleting all local data.
 
@@ -94,11 +115,12 @@ Tests rebuild the `veriledger_test` database from nothing on every run, and use 
 
 ## Measurements
 
-Both scripts use the test database, which the test suite leaves at the newest revision, and write to `eval/runs/` only from a clean working tree, so that each run names the commit it measured.
+All three scripts use the test database, which the test suite leaves at the newest revision, and write to `eval/runs/` only from a clean working tree, so that each run names the commit it measured.
 
 ```
 uv run --env-file .env python eval/risk_eval.py --seed 2026
 uv run --env-file .env python eval/benchmark.py
+uv run --env-file .env python eval/recon_eval.py --seed 2026
 ```
 
 ## Deployment
