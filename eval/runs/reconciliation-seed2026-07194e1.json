@@ -1,0 +1,142 @@
+{
+  "what_this_measures": "Whether each settlement case the generator planted ends as ADR-0008 says it should. Every case is one the rules decide exactly, so the expected answer is all of them, and a miss is a bug. The timings are for one machine and say nothing about another.",
+  "run": {
+    "seed": 2026,
+    "git_commit": "07194e1f11674d5aa84e0d252dbaf7ece2941ec6",
+    "date": "2026-12-12",
+    "machine": "Windows 11, 16 CPUs",
+    "python": "3.13.18",
+    "postgresql": "17.12 (Debian 17.12-1.pgdg13+1)"
+  },
+  "terms": {
+    "fee_tolerance_minor": 500,
+    "settle_within_days": 3
+  },
+  "dataset": {
+    "cases": 10400,
+    "payments": 10200,
+    "files": [
+      {
+        "value_date": "today in India",
+        "lines": 10000
+      },
+      {
+        "value_date": "5 days later",
+        "lines": 300
+      }
+    ]
+  },
+  "all_as_expected": true,
+  "cases": [
+    {
+      "planted": "exact",
+      "cases": 6800,
+      "expected_outcomes": [
+        "match:EXACT"
+      ],
+      "as_expected": 6800,
+      "outcomes_found": {
+        "match:EXACT": 6800
+      }
+    },
+    {
+      "planted": "fee",
+      "cases": 800,
+      "expected_outcomes": [
+        "match:FEE"
+      ],
+      "as_expected": 800,
+      "outcomes_found": {
+        "match:FEE": 800
+      }
+    },
+    {
+      "planted": "mismatch",
+      "cases": 300,
+      "expected_outcomes": [
+        "exception:AMOUNT_MISMATCH"
+      ],
+      "as_expected": 300,
+      "outcomes_found": {
+        "exception:AMOUNT_MISMATCH": 300
+      }
+    },
+    {
+      "planted": "second line",
+      "cases": 200,
+      "expected_outcomes": [
+        "exception:DUPLICATE_SETTLEMENT",
+        "match:EXACT"
+      ],
+      "as_expected": 200,
+      "outcomes_found": {
+        "match:EXACT": 200,
+        "exception:DUPLICATE_SETTLEMENT": 200
+      }
+    },
+    {
+      "planted": "unreferenced",
+      "cases": 900,
+      "expected_outcomes": [
+        "match:UNREFERENCED"
+      ],
+      "as_expected": 900,
+      "outcomes_found": {
+        "match:UNREFERENCED": 900
+      }
+    },
+    {
+      "planted": "ambiguous",
+      "cases": 300,
+      "expected_outcomes": [
+        "exception:AMBIGUOUS_MATCH",
+        "exception:MISSING_IN_SETTLEMENT",
+        "exception:MISSING_IN_SETTLEMENT"
+      ],
+      "as_expected": 300,
+      "outcomes_found": {
+        "exception:AMBIGUOUS_MATCH": 300,
+        "exception:MISSING_IN_SETTLEMENT": 600
+      }
+    },
+    {
+      "planted": "no payment",
+      "cases": 500,
+      "expected_outcomes": [
+        "exception:MISSING_INTERNALLY"
+      ],
+      "as_expected": 500,
+      "outcomes_found": {
+        "exception:MISSING_INTERNALLY": 500
+      }
+    },
+    {
+      "planted": "late",
+      "cases": 300,
+      "expected_outcomes": [
+        "exception:LATE_SETTLEMENT",
+        "match:EXACT"
+      ],
+      "as_expected": 300,
+      "outcomes_found": {
+        "match:EXACT": 300,
+        "exception:LATE_SETTLEMENT": 300
+      }
+    },
+    {
+      "planted": "absent",
+      "cases": 300,
+      "expected_outcomes": [
+        "exception:MISSING_IN_SETTLEMENT"
+      ],
+      "as_expected": 300,
+      "outcomes_found": {
+        "exception:MISSING_IN_SETTLEMENT": 300
+      }
+    }
+  ],
+  "first_file_seconds": {
+    "import": 0.93,
+    "reconcile": 6.41
+  }
+}
