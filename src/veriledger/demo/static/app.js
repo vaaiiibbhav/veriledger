@@ -7,6 +7,7 @@ const when = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short"
 const REASONS = {
   INSUFFICIENT_FUNDS: (p) => "not enough money in " + p.debit_account,
 };
+const KINDS = { PAYMENT: "Deposit", TRANSFER: "Transfer" };
 const FLAGS = {
   DUPLICATE_PAYOUT: "Same payee, same amount, minutes apart",
   VELOCITY_SPIKE: "Unusually many payouts this hour",
@@ -37,7 +38,7 @@ function outcome(p) {
     const reason = REASONS[p.error_code];
     return el("p", "outcome refused", "Refused: " + (reason ? reason(p) : p.error_code));
   }
-  if (p.state === "FAILED") return el("p", "outcome refused", "Failed after five attempts");
+  if (p.state === "FAILED") return el("p", "outcome refused", "Failed: every posting attempt ended in an error");
   const seconds = (Date.parse(p.posted_at) - Date.parse(p.accepted_at)) / 1000;
   return el("p", "outcome", "Posted " + seconds.toFixed(1) + " s after it was accepted");
 }
@@ -47,7 +48,7 @@ function entry(p, fresh) {
   const head = el("div", "head");
   const time = el("time", "date", when.format(new Date(p.accepted_at)));
   time.dateTime = p.accepted_at;
-  const what = p.kind === "PAYOUT" ? "Payout to " + p.counterparty : "Deposit";
+  const what = p.kind === "PAYOUT" ? "Payout to " + p.counterparty : KINDS[p.kind] || p.kind;
   head.append(time, el("h2", "what", what + ", " + p.currency));
   item.append(head);
 

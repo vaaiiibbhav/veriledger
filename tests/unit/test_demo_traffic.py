@@ -4,8 +4,10 @@ import random
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import make_url
 
 from veriledger.api.routes import Submission
+from veriledger.db import make_engine
 from veriledger.demo import traffic
 
 ACCOUNTS = traffic.Accounts(uuid4(), {w: uuid4() for w in traffic.WALLETS})
@@ -59,3 +61,11 @@ def test_payouts_go_to_a_named_vendor_and_deposits_come_from_cash() -> None:
                 assert body["credit_account_id"] == str(ACCOUNTS.cash)
             else:
                 assert body["debit_account_id"] == str(ACCOUNTS.cash)
+
+
+def test_a_round_that_cannot_reach_the_database_is_skipped(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    unreachable = make_engine(make_url("postgresql+psycopg://nobody:x@127.0.0.1:1/none"))
+    traffic.one_round(unreachable, random.Random(1), ACCOUNTS, "http://127.0.0.1:1", "key")  # noqa: S311
+    assert "skipping this round" in caplog.text

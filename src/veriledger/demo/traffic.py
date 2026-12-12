@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from sqlalchemy import Engine, select
+from sqlalchemy.exc import SQLAlchemyError
 
 from veriledger.config import require_database_url, require_env
 from veriledger.db import make_engine
@@ -117,6 +118,19 @@ def submit(api_url: str, api_key: str, body: dict[str, Any]) -> int:
         connection.close()
 
 
+def one_round(
+    engine: Engine, chance: random.Random, accounts: Accounts, api_url: str, api_key: str
+) -> None:
+    """Submit this round's payments. If the database or the API fails, skip the round."""
+    try:
+        balances = {w: service.balance(engine, a).amount_minor for w, a in accounts.wallets.items()}
+        for body in next_payments(chance, accounts, balances):
+            status = submit(api_url, api_key, body)
+            log.info("submitted %s %s: %s", body["kind"], body["amount_minor"], status)
+    except (OSError, http.client.HTTPException, SQLAlchemyError):
+        log.exception("skipping this round; trying again in %s s", INTERVAL_SECONDS)
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     engine = make_engine(require_database_url("VERILEDGER_DATABASE_URL"))
@@ -127,11 +141,5 @@ def main() -> None:
     accounts = open_accounts(engine)
     chance = random.Random()  # noqa: S311  (synthetic traffic, not security)
     while True:
-        balances = {w: service.balance(engine, a).amount_minor for w, a in accounts.wallets.items()}
-        for body in next_payments(chance, accounts, balances):
-            try:
-                status = submit(api_url, api_key, body)
-                log.info("submitted %s %s: %s", body["kind"], body["amount_minor"], status)
-            except OSError:
-                log.exception("the API is unreachable; trying again next round")
+        one_round(engine, chance, accounts, api_url, api_key)
         time.sleep(INTERVAL_SECONDS)
