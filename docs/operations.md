@@ -55,13 +55,16 @@ foreach ($n in 1, 2) {
 
 ## Settlement
 
-A payment that touches an account held at a bank waits in `AWAITING_SETTLEMENT` until the bank's file confirms it ([ADR-0008](adr/0008-settlement-and-reconciliation.md)). Open the bank account with `--settles-externally`, open an `EXPENSE` account for its fees, and set the bank's terms: how far a received amount may fall short as a fee, and how many days the bank may take.
+A payment that touches an account held at a bank waits in `AWAITING_SETTLEMENT` until the bank's file confirms it ([ADR-0008](adr/0008-settlement-and-reconciliation.md)). Open the bank account with `--settles-externally`, open `EXPENSE` accounts for its fees and for differences that people approve, and set the bank's terms: how far a received amount may fall short as a fee, how many days the bank may take, and where differences go.
 
 ```
 uv run --env-file .env python -m veriledger.ops create-account --code BANK --name Bank --type ASSET --currency INR --allow-negative --settles-externally
 uv run --env-file .env python -m veriledger.ops create-account --code BANK-FEES --name "Bank fees" --type EXPENSE --currency INR --allow-negative
-uv run --env-file .env python -m veriledger.ops set-settlement-terms --account BANK --fee-account BANK-FEES --fee-tolerance-minor 500 --settle-within-days 2
+uv run --env-file .env python -m veriledger.ops create-account --code BANK-DIFFERENCES --name "Bank differences" --type EXPENSE --currency INR --allow-negative
+uv run --env-file .env python -m veriledger.ops set-settlement-terms --account BANK --fee-account BANK-FEES --fee-tolerance-minor 500 --settle-within-days 2 --difference-account BANK-DIFFERENCES
 ```
+
+`--difference-account` is optional. Without it, no approval that would post a difference goes through. Setting terms replaces them whole, so leaving it out of a later command removes it.
 
 A file is CSV with the header `bank_ref,our_reference,type,amount,currency`. `type` is `CR` for money in and `DR` for money out, `amount` has at most two decimal places, and `our_reference` is the payment id when the bank has it. Import it with the bank's batch reference and value date; the reconciliation worker then matches it. Files of one account must arrive in value-date order, and importing the same file again does nothing.
 
@@ -70,7 +73,18 @@ uv run --env-file .env python -m veriledger.reconciliation import --account BANK
 uv run --env-file .env python -m veriledger.reconciliation exceptions --batch <batch id>
 ```
 
-`exceptions` prints one JSON object per line: the kind, the bank line and the payment it concerns. Nothing resolves an exception yet.
+`exceptions` prints one JSON object per line: the kind, the bank line and the payment it concerns.
+
+## Cases
+
+Every risk flag and settlement exception opens a case ([ADR-0009](adr/0009-cases-and-decisions.md)), decided over the API ([api](api.md#deciding-a-case)). An outcome that moves money needs a second client to approve it, so create a key for each person, with the case scopes:
+
+```
+uv run --env-file .env python -m veriledger.ops create-key --client-id ops-asha --scope cases:read --scope cases:write
+uv run --env-file .env python -m veriledger.ops create-key --client-id ops-ravi --scope cases:read --scope cases:write
+```
+
+Two keys of the same client count as one person. A decided case is final: nothing reopens it.
 
 ## Operator CLI
 
@@ -82,7 +96,7 @@ uv run --env-file .env python -m veriledger.reconciliation exceptions --batch <b
 | `create-key --client-id <id> --scope <scope>...` | admin |
 | `revoke-key --key-id <id>` (the middle part of the token) | admin |
 | `set-threshold --rule <code> --set <name>=<value>` | admin |
-| `set-settlement-terms --account <code> --fee-account <code> --fee-tolerance-minor <n> --settle-within-days <n>` | admin |
+| `set-settlement-terms --account <code> --fee-account <code> --fee-tolerance-minor <n> --settle-within-days <n> [--difference-account <code>]` | admin |
 
 A threshold change is audited, and every flag keeps the thresholds that raised it:
 
