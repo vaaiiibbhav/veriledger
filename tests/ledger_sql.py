@@ -2,7 +2,8 @@
 the database itself enforces the ledger rules."""
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
@@ -231,14 +232,39 @@ def wait_for(condition: Callable[[], bool], seconds: float = 10) -> bool:
     return False
 
 
-CHECK_DEFINITION = text("SELECT pg_get_functiondef('ledger_check_entry(uuid)'::regprocedure)")
+DEFINITION = text("SELECT pg_get_functiondef(CAST(:function AS regprocedure))")
 
 
-def redefine_check(conn: Connection, fragment: str, replacement: str) -> str:
-    """Rewrite one fragment of the ledger check in this connection's transaction and
-    return the original definition. In a rolled-back transaction this undoes itself."""
-    original: str = conn.execute(CHECK_DEFINITION).scalar_one()
+def redefine_check(
+    conn: Connection,
+    fragment: str,
+    replacement: str,
+    function: str = "ledger_check_entry(uuid)",
+) -> str:
+    """Rewrite one fragment of a check function (the ledger check unless named) in this
+    connection's transaction and return the original definition. In a rolled-back
+    transaction this undoes itself."""
+    original: str = conn.execute(DEFINITION, {"function": function}).scalar_one()
     assert original.count(fragment) == 1, f"expected exactly one {fragment!r}"
     weakened = original.replace(fragment, replacement)
     conn.execution_options(no_parameters=True).exec_driver_sql(weakened)
     return original
+
+
+@contextmanager
+def check_function_without(
+    admin_engine: Engine,
+    fragment: str,
+    replacement: str,
+    function: str = "ledger_check_entry(uuid)",
+) -> Iterator[None]:
+    """Commit a weakened check function, so other sessions use it; restore it afterwards."""
+    with admin_engine.begin() as conn:
+        original = redefine_check(conn, fragment, replacement, function)
+    try:
+        yield
+    finally:
+        with admin_engine.begin() as conn:
+            conn.execution_options(no_parameters=True).exec_driver_sql(original)
+            restored = conn.execute(DEFINITION, {"function": function}).scalar_one()
+            assert restored == original
