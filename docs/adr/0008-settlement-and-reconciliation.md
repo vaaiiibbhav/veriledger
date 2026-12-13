@@ -76,6 +76,6 @@ No step reads the clock. Every window is anchored on the batch's value date, as 
 - **Two-decimal currencies only,** one currency per settlement account.
 - **Reversed payments are not matched.** A line naming one is treated as having no usable reference.
 - **A run checks once, at its start, for payments still waiting to post.** A payment accepted while a run is under way is not waited for, so a line naming it becomes `MISSING_INTERNALLY`. A bank cannot settle a payment before it is sent, so only a file imported ahead of its own payments meets this.
-- **`MISMATCHED` and exceptions are not resolved in M3.** That needs a person's recorded decision, which comes with M4's cases.
+- **`MISMATCHED` and exceptions are not resolved in M3.** That needs a person's recorded decision, which comes with M4's cases ([ADR-0009](0009-cases-and-decisions.md)).
 - **Fee entries reach the risk worker** like any entry. The rules read only payouts, so each costs one evaluation that flags nothing.
 - **Size.** A run is one transaction under the app role's 10 s statement timeout. The committed evaluation records the time for 10,000 lines. Every line is also audited, and that cost is part of the same time.

@@ -5,24 +5,21 @@ because other sessions cannot see uncommitted DDL. The original is restored in
 `finally`. This is the one exception to the rolled-back-transaction rule.
 """
 
-from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from uuid import UUID
 
 import psycopg
 import pytest
 from ledger_sql import (
-    CHECK_DEFINITION,
     Line,
     balance,
+    check_function_without,
     constraint_of,
     credit,
     debit,
     funded_wallet,
     open_account,
     post,
-    redefine_check,
     run_checks_now,
     wait_for,
 )
@@ -30,19 +27,6 @@ from sqlalchemy import Connection, Engine, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 Spend = tuple[UUID, list[Line]]
-
-
-@contextmanager
-def check_function_without(admin_engine: Engine, fragment: str, replacement: str) -> Iterator[None]:
-    """Commit a weakened check function, so other sessions use it; restore it afterwards."""
-    with admin_engine.begin() as conn:
-        original = redefine_check(conn, fragment, replacement)
-    try:
-        yield
-    finally:
-        with admin_engine.begin() as conn:
-            conn.execution_options(no_parameters=True).exec_driver_sql(original)
-            assert conn.execute(CHECK_DEFINITION).scalar_one() == original
 
 
 @pytest.fixture

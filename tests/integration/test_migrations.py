@@ -1,6 +1,7 @@
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from uuid import uuid4
+from datetime import date, timedelta
+from uuid import UUID, uuid4
 
 import pytest
 from alembic import command
@@ -18,11 +19,26 @@ from ledger_sql import (
     set_state,
     wait_for,
 )
-from settlement_sql import insert_batch, open_bank
+from settlement_sql import (
+    Bank,
+    Row,
+    awaiting,
+    finish_run,
+    india_today,
+    insert_batch,
+    insert_exception,
+    open_bank,
+    row_for,
+    settlement_file,
+)
 from sqlalchemy import Connection, Engine, text
 from sqlalchemy.exc import IntegrityError
 
+from veriledger.cases import service as cases_service
+from veriledger.cases.models import Outcome, Verdict
 from veriledger.ledger import service
+from veriledger.ledger.service import domain_errors
+from veriledger.reconciliation.service import import_batch, reconcile
 
 # Functions with their source and grants; every relation and column with its type and
 # grants; triggers, constraints and indexes; enum labels; and the app role's settings in
@@ -403,4 +419,168 @@ def test_an_allowed_settlement_downgrade_keeps_a_settled_payment_as_posted(
         ).scalar_one()
         conn.execute(text("SELECT payment_check_agreement(:id)"), {"id": payment.id})
     assert state == "AWAITING_SETTLEMENT"
+    command.upgrade(alembic_config(), "head")
+
+
+def a_case_decision(admin_engine: Engine, app_engine: Engine) -> None:
+    with admin_engine.begin() as conn:
+        bank = open_bank(conn)
+    with app_engine.begin() as conn:
+        batch, (line,) = insert_batch(conn, bank, [Row("b-1", "IN", 55)])
+        insert_exception(conn, "MISSING_INTERNALLY", batch, line_id=line)
+        finish_run(conn, batch)
+    with app_engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO case_decision (case_id, outcome, reason, decided_by, "
+                "idempotency_key, fingerprint) SELECT max(id), 'WRITE_OFF', 'checked', "
+                "'tests', 'k', repeat('a', 64) FROM review_case"
+            )
+        )
+
+
+def a_differences_account(admin_engine: Engine, app_engine: Engine) -> None:
+    with admin_engine.begin() as conn:
+        open_bank(conn, differences=True)
+
+
+def a_key_with_a_case_scope(admin_engine: Engine, app_engine: Engine) -> None:
+    with admin_engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO api_key (id, client_id, secret_hash, scopes) VALUES "
+                "('0123456789abcdef', 'tests', repeat('a', 64), ARRAY['read', 'cases:read'])"
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("write", "table"),
+    [
+        (a_case_decision, "case_decision"),
+        (a_differences_account, "settlement_terms"),
+        (a_key_with_a_case_scope, "api_key"),
+    ],
+)
+def test_the_cases_downgrade_refuses_to_lose_rows_without_opting_in(
+    alembic_config: Callable[..., Config],
+    rebuild: Callable[..., None],
+    admin_engine: Engine,
+    app_engine: Engine,
+    write: Callable[[Engine, Engine], None],
+    table: str,
+) -> None:
+    rebuild("0013")
+    write(admin_engine, app_engine)
+
+    with pytest.raises(RuntimeError, match=f"{table} has rows"):
+        command.downgrade(alembic_config(), "0012")
+
+    assert current_revisions(admin_engine) == ["0013"]
+
+
+def test_an_allowed_cases_downgrade_leaves_payments_as_their_files_left_them(
+    alembic_config: Callable[..., Config],
+    rebuild: Callable[..., None],
+    admin_engine: Engine,
+    app_engine: Engine,
+) -> None:
+    """With the flag, a payment a person settled or returned goes back to what the bank's
+    file made it, and M3's checks hold for it again."""
+    rebuild("0013")
+    with admin_engine.begin() as conn:
+        bank = open_bank(conn, differences=True)
+    with app_engine.begin() as conn:
+        mismatched, missing = awaiting(conn, bank), awaiting(conn, bank)
+    today = india_today_of(app_engine)
+    batch = settled(app_engine, bank, [row_for(mismatched, amount=150)], today + timedelta(days=4))
+    decided = {"AMOUNT_MISMATCH": "MATCH_PAYMENT", "MISSING_IN_SETTLEMENT": "REVERSE_PAYMENT"}
+    with app_engine.connect() as conn:
+        cases = conn.execute(
+            text(
+                "SELECT c.id, x.kind, x.payment_id FROM review_case c "
+                "JOIN reconciliation_exception x ON x.id = c.exception_id "
+                "WHERE x.batch_id = :b AND x.kind IN ('AMOUNT_MISMATCH', 'MISSING_IN_SETTLEMENT')"
+            ),
+            {"b": batch},
+        ).all()
+    for case in cases:
+        outcome = Outcome(decided[case.kind])
+        proposal = cases_service.decide(
+            app_engine,
+            case_id=case.id,
+            outcome=outcome,
+            payment_id=case.payment_id if outcome is Outcome.MATCH_PAYMENT else None,
+            reason="checked",
+            client_id="maker",
+            idempotency_key=f"d-{case.id}",
+            actor="tests",
+        )
+        cases_service.answer(
+            app_engine,
+            decision_id=proposal.id,
+            verdict=Verdict.APPROVED,
+            reason="agreed",
+            client_id="checker",
+            idempotency_key=f"a-{case.id}",
+            actor="tests",
+        )
+
+    command.downgrade(alembic_config("allow_data_loss=true"), "0012")
+
+    with admin_engine.begin() as conn:
+        states = {
+            payment: conn.execute(
+                text("SELECT state FROM payment_transaction WHERE id = :id"), {"id": payment}
+            ).scalar_one()
+            for payment in (mismatched.id, missing.id)
+        }
+        for payment in states:
+            conn.execute(text("SELECT payment_check_agreement(:id)"), {"id": payment})
+        manual = conn.execute(
+            text("SELECT count(*) FROM settlement_match WHERE method::text = 'MANUAL'")
+        ).scalar_one()
+    assert states == {mismatched.id: "MISMATCHED", missing.id: "AWAITING_SETTLEMENT"}
+    assert manual == 0
+    command.upgrade(alembic_config(), "head")
+
+
+def india_today_of(engine: Engine) -> date:
+    with engine.connect() as conn:
+        return india_today(conn)
+
+
+def settled(engine: Engine, bank: Bank, rows: list[Row], value_date: date) -> UUID:
+    batch_id = import_batch(
+        engine,
+        account_id=bank.account,
+        batch_ref=f"batch-{uuid4()}",
+        value_date=value_date,
+        data=settlement_file(rows),
+        actor="tests",
+    ).batch_id
+    with domain_errors(), engine.begin() as conn:
+        reconcile(conn, batch_id)
+    return batch_id
+
+
+def test_an_allowed_cases_downgrade_takes_the_case_scopes_off_keys(
+    alembic_config: Callable[..., Config], rebuild: Callable[..., None], admin_engine: Engine
+) -> None:
+    """A key keeps its other scopes; a key that had only case scopes goes."""
+    rebuild("0013")
+    with admin_engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO api_key (id, client_id, secret_hash, scopes) VALUES "
+                "('000000000000000a', 'both', repeat('a', 64), ARRAY['read', 'cases:write']), "
+                "('000000000000000b', 'cases', repeat('a', 64), ARRAY['cases:read'])"
+            )
+        )
+
+    command.downgrade(alembic_config("allow_data_loss=true"), "0012")
+
+    with admin_engine.connect() as conn:
+        keys = conn.execute(text("SELECT client_id, scopes FROM api_key ORDER BY id")).all()
+    assert [tuple(key) for key in keys] == [("both", ["read"])]
     command.upgrade(alembic_config(), "head")

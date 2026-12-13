@@ -7,6 +7,7 @@ from alembic import context
 # The model modules register their tables on Base.metadata.
 import veriledger.api.models
 import veriledger.audit
+import veriledger.cases.models
 import veriledger.events.models
 import veriledger.intake.models
 import veriledger.ledger.models

@@ -11,6 +11,8 @@ from settlement_sql import Bank, Row, india_today, settlement_file
 from sqlalchemy import URL, Connection, Engine, text
 
 from veriledger.app import create_app
+from veriledger.cases import service as cases
+from veriledger.cases.models import Outcome
 from veriledger.config import Settings
 from veriledger.demo import routes, traffic
 from veriledger.ledger.service import domain_errors
@@ -105,6 +107,33 @@ def test_activity_shows_a_posted_payment_with_its_lines_and_flags(
     assert sorted(line["direction"] for line in shown["lines"]) == ["CREDIT", "DEBIT"]
     assert {line["amount_minor"] for line in shown["lines"]} == {100}
     assert shown["flags"] == ["DUPLICATE_PAYOUT"]
+    assert shown["open_cases"] == ["RISK_FLAG"]
+
+
+def test_a_decided_case_is_no_longer_shown_as_open(
+    client: TestClient, app_engine: Engine, demo_id: str
+) -> None:
+    _, entry = posted_and_flagged(app_engine, demo_id)
+    with app_engine.connect() as conn:
+        case_id = conn.execute(
+            text(
+                "SELECT c.id FROM review_case c JOIN reconciliation_anomalies f "
+                "ON f.id = c.anomaly_id WHERE f.entry_id = :entry"
+            ),
+            {"entry": entry},
+        ).scalar_one()
+    cases.decide(
+        app_engine,
+        case_id=case_id,
+        outcome=Outcome.FALSE_POSITIVE,
+        payment_id=None,
+        reason="a refund, paid twice on purpose",
+        client_id="ops-tests",
+        idempotency_key="demo-1",
+        actor="tests",
+    )
+    (shown,) = client.get("/demo/activity").json()["payments"]
+    assert shown["open_cases"] == []
 
 
 def test_activity_shows_a_rejected_payment_with_its_reason_and_no_lines(

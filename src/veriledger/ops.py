@@ -5,7 +5,8 @@
     python -m veriledger.ops create-account --code CASH --name Cash --type ASSET --currency INR
     python -m veriledger.ops set-threshold --rule VELOCITY_SPIKE --set min_count=8
     python -m veriledger.ops set-settlement-terms --account DEMO-BANK \
-        --fee-account DEMO-BANK-FEES --fee-tolerance-minor 500 --settle-within-days 2
+        --fee-account DEMO-BANK-FEES --fee-tolerance-minor 500 --settle-within-days 2 \
+        --difference-account DEMO-BANK-DIFFERENCES
 
 Key, threshold and settlement-terms commands need the admin URL (ADR-0005, ADR-0008).
 Accounts use the app URL.
@@ -88,25 +89,32 @@ def set_settlement_terms(
     fee_account: str,
     fee_tolerance_minor: int,
     settle_within_days: int,
+    difference_account: str | None = None,
 ) -> dict[str, Any]:
     """Create or replace an external account's settlement terms; accounts are named by
-    code. A change waits for any import or run on the account, which lock the terms."""
+    code. Without a differences account, no approved decision can post a difference
+    (ADR-0009). A change waits for any import or run on the account, which lock the
+    terms."""
     with domain_errors(), admin_engine.begin() as conn:
         set_actor(conn, ACTOR)
+        named = [account, fee_account] + (
+            [] if difference_account is None else [difference_account]
+        )
         found = {
             row.code: row
             for row in conn.execute(
-                select(Account.code, Account.id, Account.currency).where(
-                    Account.code.in_([account, fee_account])
-                )
+                select(Account.code, Account.id, Account.currency).where(Account.code.in_(named))
             )
         }
-        if account not in found or fee_account not in found:
+        if any(code not in found for code in named):
             raise errors.AccountNotFoundError
         terms = {
             "fee_account_id": found[fee_account].id,
             "fee_tolerance_minor": fee_tolerance_minor,
             "settle_within_days": settle_within_days,
+            "difference_account_id": (
+                None if difference_account is None else found[difference_account].id
+            ),
         }
         conn.execute(
             pg_insert(SettlementTerms)
@@ -119,6 +127,7 @@ def set_settlement_terms(
         "currency": found[account].currency,
         "fee_tolerance_minor": fee_tolerance_minor,
         "settle_within_days": settle_within_days,
+        "difference_account": difference_account,
     }
 
 
@@ -129,6 +138,7 @@ def _set_settlement_terms(engine: Engine, args: argparse.Namespace) -> int:
         fee_account=args.fee_account,
         fee_tolerance_minor=args.fee_tolerance_minor,
         settle_within_days=args.settle_within_days,
+        difference_account=args.difference_account,
     )
     sys.stdout.write(json.dumps(terms) + "\n")
     return 0
@@ -213,6 +223,11 @@ def _parser() -> argparse.ArgumentParser:
     terms.add_argument("--fee-account", required=True, metavar="CODE")
     terms.add_argument("--fee-tolerance-minor", type=int, required=True)
     terms.add_argument("--settle-within-days", type=int, required=True)
+    terms.add_argument(
+        "--difference-account",
+        metavar="CODE",
+        help="an EXPENSE account that may go negative, for differences people approve (ADR-0009)",
+    )
     terms.set_defaults(run=_set_settlement_terms, url=ADMIN_URL)
     return parser
 

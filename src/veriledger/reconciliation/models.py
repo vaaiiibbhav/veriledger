@@ -40,6 +40,7 @@ class MatchMethod(enum.StrEnum):
     EXACT = "EXACT"
     FEE = "FEE"
     UNREFERENCED = "UNREFERENCED"
+    MANUAL = "MANUAL"  # a person's approved decision (ADR-0009)
 
 
 class ExceptionKind(enum.StrEnum):
@@ -74,6 +75,9 @@ class SettlementTerms(Base):
     __table_args__ = (
         ForeignKeyConstraint(["account_id", "currency"], ["account.id", "account.currency"]),
         ForeignKeyConstraint(["fee_account_id", "currency"], ["account.id", "account.currency"]),
+        ForeignKeyConstraint(
+            ["difference_account_id", "currency"], ["account.id", "account.currency"]
+        ),
         # Target of the batch's composite key: a batch uses its account's currency.
         UniqueConstraint("account_id", "currency"),
         CheckConstraint(
@@ -82,6 +86,7 @@ class SettlementTerms(Base):
         ),
         CheckConstraint("settle_within_days BETWEEN 1 AND 365", name="window_valid"),
         CheckConstraint("fee_account_id <> account_id", name="fee_account_differs"),
+        CheckConstraint("difference_account_id <> account_id", name="difference_account_differs"),
     )
 
     account_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
@@ -89,6 +94,8 @@ class SettlementTerms(Base):
     fee_account_id: Mapped[uuid.UUID]
     fee_tolerance_minor: Mapped[int] = mapped_column(BigInteger)
     settle_within_days: Mapped[int]
+    # Where an approved decision posts a difference (ADR-0009). Unset: none can be approved.
+    difference_account_id: Mapped[uuid.UUID | None]
 
 
 class SettlementBatch(Base):

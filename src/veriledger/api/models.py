@@ -21,7 +21,8 @@ class ApiKey(Base):
         ),
         CheckConstraint("secret_hash ~ '^[0-9a-f]{64}$'", name="secret_hash_format"),
         CheckConstraint(
-            "cardinality(scopes) > 0 AND scopes <@ ARRAY['read', 'transactions:write']::text[]",
+            "cardinality(scopes) > 0 AND scopes <@ "
+            "ARRAY['read', 'transactions:write', 'cases:read', 'cases:write']::text[]",
             name="scopes_valid",
         ),
     )

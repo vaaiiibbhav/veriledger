@@ -86,6 +86,9 @@ def test_the_truncate_guard_on_payments_works_by_itself(admin_conn: Connection) 
         "reconciliation_anomalies",
         "settlement_match",
         "reconciliation_exception",
+        "review_case",
+        "case_decision",
+        "case_approval",
     ):
         admin_conn.execute(text(f"DROP TRIGGER {table}_no_truncate ON {table}"))
     truncate = text("TRUNCATE payment_transaction CASCADE")
@@ -335,4 +338,7 @@ def test_without_its_primary_key_a_table_takes_two_rows_with_one_key(
 ) -> None:
     # CASCADE also drops the foreign keys that point at it, in this transaction only.
     admin_conn.execute(text(f"ALTER TABLE {table} DROP CONSTRAINT pk_{table} CASCADE"))
+    if table == "reconciliation_anomalies":
+        # The copy would open a second case for the same id, which its own key refuses.
+        admin_conn.execute(text("DROP TRIGGER reconciliation_anomalies_case ON " + table))
     duplicate_key(admin_conn, table)

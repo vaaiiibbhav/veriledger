@@ -167,8 +167,20 @@ MUTATIONS = {
 }
 
 
+def without_cases(conn: Connection) -> None:
+    """A flag's case refers to it (ADR-0009), and that key would refuse a DELETE or a
+    TRUNCATE first. It goes, in this transaction only, so the flag's own guards decide."""
+    conn.execute(
+        text(
+            "ALTER TABLE review_case "
+            "DROP CONSTRAINT fk_review_case_anomaly_id_reconciliation_anomalies"
+        )
+    )
+
+
 @pytest.mark.parametrize("statement", MUTATIONS)
 def test_flags_are_append_only_even_for_the_admin(admin_conn: Connection, statement: str) -> None:
+    without_cases(admin_conn)
     flag_id = insert_flag(admin_conn, new_entry(admin_conn), RULE_FLAG)
     with pytest.raises(IntegrityError) as caught:
         admin_conn.execute(text(statement), {"id": flag_id})
@@ -177,6 +189,7 @@ def test_flags_are_append_only_even_for_the_admin(admin_conn: Connection, statem
 
 @pytest.mark.parametrize("statement", MUTATIONS)
 def test_without_its_trigger_a_flag_can_be_changed(admin_conn: Connection, statement: str) -> None:
+    without_cases(admin_conn)
     flag_id = insert_flag(admin_conn, new_entry(admin_conn), RULE_FLAG)
     admin_conn.execute(text(f"DROP TRIGGER {MUTATIONS[statement]} ON {TABLE}"))
     admin_conn.execute(text(statement), {"id": flag_id})

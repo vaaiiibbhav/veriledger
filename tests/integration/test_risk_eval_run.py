@@ -9,6 +9,8 @@ import risk_eval
 from alembic.script import ScriptDirectory
 from sqlalchemy import URL, Engine
 
+from veriledger.risk import model
+
 
 @pytest.fixture
 def evaluation(
@@ -39,7 +41,7 @@ def test_it_writes_nothing_from_a_tree_with_changes(
 
 
 def test_it_never_overwrites_a_run(evaluation: Path) -> None:
-    kept = evaluation / "risk-rules-seed7-c0ffee0.json"
+    kept = evaluation / "risk-seed7-c0ffee0.json"
     kept.write_text("an earlier run\n", encoding="utf-8")
     with pytest.raises(FileExistsError):
         risk_eval.main(["--seed", "7"])
@@ -78,3 +80,27 @@ def test_it_plants_the_cases_and_reports_what_the_rules_made_of_them(
     assert report["dataset"]["accounts"] == 4
     assert report["dataset"]["payouts"] == sum(len(case.payouts) for case in cases)
     assert [row["kind"] for row in report["cases"]] == list(wanted)
+    assert report["model"] is None  # too few payouts to train on, as in the risk worker
+
+
+def test_the_model_is_trained_on_the_planted_payouts_and_scored_on_them(
+    admin_engine: Engine, app_engine: Engine
+) -> None:
+    wanted = ("burst on a busy account", "burst on a busy account", "double submission")
+    planted = risk_eval.generate(5)
+    cases = [c for c in planted if c.kind == wanted[0]][:2]
+    cases.append(next(c for c in planted if c.kind == wanted[2]))
+
+    report = risk_eval.run_cases(admin_engine, app_engine, cases)
+
+    found = report["model"]
+    payouts = report["dataset"]["payouts"]
+    assert found["training_rows"] == payouts >= model.MIN_TRAINING_ROWS
+    # Flagged above the 99th percentile of the scores it was trained on.
+    assert 1 <= found["flagged_payouts"] <= payouts // 50
+    assert found["against_planted_repeats"]["positives"] == 1
+    assert found["against_planted_spikes"]["positives"] == 2
+    overlap = found["overlap"]
+    assert overlap["model_and_a_rule"] + overlap["model_only"] == found["flagged_payouts"]
+    by_kind = sum(row["payouts_flagged_by_model"] for row in report["cases"])
+    assert by_kind == found["flagged_payouts"]

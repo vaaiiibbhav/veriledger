@@ -70,6 +70,31 @@ INSERTABLE: dict[str, frozenset[str]] = {
     ),
     "settlement_terms": frozenset(),
     "v_account_balance": frozenset(),
+    "review_case": frozenset(),  # opened by triggers only
+    "review_case_status": frozenset(),
+    "case_decision": frozenset(
+        {
+            "case_id",
+            "outcome",
+            "payment_id",
+            "reason",
+            "decided_by",
+            "idempotency_key",
+            "fingerprint",
+        }
+    ),
+    "case_approval": frozenset(
+        {
+            "decision_id",
+            "case_id",
+            "verdict",
+            "reason",
+            "approved_by",
+            "idempotency_key",
+            "fingerprint",
+            "entry_id",
+        }
+    ),
 }
 # relation -> the columns the app may update. Everything else is read-only to it.
 UPDATABLE: dict[str, frozenset[str]] = {

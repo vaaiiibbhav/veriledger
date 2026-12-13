@@ -228,6 +228,23 @@ def post_entry_in(
     return _post_on(conn, client_id, idempotency_key, request)
 
 
+def _reversal(conn: Connection, actor: str, entry_id: UUID, description: str) -> EntryRequest:
+    original = conn.execute(select(JournalLine).where(JournalLine.entry_id == entry_id)).all()
+    payment = conn.execute(
+        select(JournalEntry.transaction_id).where(JournalEntry.id == entry_id)
+    ).scalar()
+    if not original:
+        raise errors.EntryNotFoundError
+    mirror = tuple(
+        LineSpec(row.account_id, _OPPOSITE[row.direction], Money(row.amount_minor, row.currency))
+        for row in original
+    )
+    # The reversal names the original's payment: the database requires it.
+    return EntryRequest(
+        actor, description, mirror, reverses_entry_id=entry_id, transaction_id=payment
+    )
+
+
 def reverse_entry(
     engine: Engine,
     *,
@@ -240,21 +257,22 @@ def reverse_entry(
     """Correct an entry by posting its mirror image. History is never edited."""
     # A separate read is safe: committed entries and lines can never change.
     with engine.connect() as conn:
-        original = conn.execute(select(JournalLine).where(JournalLine.entry_id == entry_id)).all()
-        payment = conn.execute(
-            select(JournalEntry.transaction_id).where(JournalEntry.id == entry_id)
-        ).scalar()
-    if not original:
-        raise errors.EntryNotFoundError
-    mirror = tuple(
-        LineSpec(row.account_id, _OPPOSITE[row.direction], Money(row.amount_minor, row.currency))
-        for row in original
-    )
-    # The reversal names the original's payment: the database requires it.
-    request = EntryRequest(
-        actor, description, mirror, reverses_entry_id=entry_id, transaction_id=payment
-    )
+        request = _reversal(conn, actor, entry_id, description)
     return _post(engine, client_id, idempotency_key, request)
+
+
+def reverse_entry_in(
+    conn: Connection,
+    *,
+    client_id: str,
+    idempotency_key: str,
+    actor: str,
+    entry_id: UUID,
+    description: str,
+) -> PostResult:
+    """`reverse_entry` as part of the caller's transaction, as `post_entry_in` is."""
+    require_identifiers(client_id=client_id, idempotency_key=idempotency_key, actor=actor)
+    return _post_on(conn, client_id, idempotency_key, _reversal(conn, actor, entry_id, description))
 
 
 def open_account(

@@ -34,6 +34,7 @@ class PaymentState(enum.StrEnum):
     AWAITING_SETTLEMENT = "AWAITING_SETTLEMENT"
     SETTLED = "SETTLED"
     MISMATCHED = "MISMATCHED"
+    RETURNED = "RETURNED"  # the bank never moved it, and a person reversed it (ADR-0009)
     REJECTED = "REJECTED"
     FAILED = "FAILED"
 

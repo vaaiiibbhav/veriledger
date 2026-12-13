@@ -116,6 +116,61 @@ class SettlementNotReadyError(LedgerError):
     message = "a payment from on or before the value date is not posted yet"
 
 
+class CaseNotFoundError(LedgerError):
+    code = "CASE_NOT_FOUND"
+    message = "case not found"
+
+
+class DecisionNotFoundError(LedgerError):
+    code = "DECISION_NOT_FOUND"
+    message = "decision not found"
+
+
+class OutcomeNotAllowedError(LedgerError):
+    code = "OUTCOME_NOT_ALLOWED"
+    message = "this case cannot be decided this way, or not with this payment"
+
+
+class CaseDecidedError(LedgerError):
+    code = "CASE_DECIDED"
+    message = "the case already has a final decision"
+
+
+class ProposalPendingError(LedgerError):
+    code = "PROPOSAL_PENDING"
+    message = "the case has a proposal waiting for approval"
+
+
+class NotAProposalError(LedgerError):
+    code = "NOT_A_PROPOSAL"
+    message = "this decision moves no money and takes no approval"
+
+
+class SecondPersonRequiredError(LedgerError):
+    code = "SECOND_PERSON_REQUIRED"
+    message = "a proposal must be approved or rejected by a client other than its proposer"
+
+
+class ProposalAnsweredError(LedgerError):
+    code = "PROPOSAL_ANSWERED"
+    message = "the proposal was already approved or rejected"
+
+
+class PaymentNotOpenError(LedgerError):
+    code = "PAYMENT_NOT_OPEN"
+    message = "the payment is no longer waiting for settlement"
+
+
+class NoDifferenceAccountError(LedgerError):
+    code = "NO_DIFFERENCE_ACCOUNT"
+    message = "the bank account's settlement terms name no differences account"
+
+
+class CaseEffectMismatchError(LedgerError):
+    code = "CASE_EFFECT_MISMATCH"
+    message = "an approval and the money it moved do not agree"
+
+
 # Constraint names raised by the triggers and declared by the migrations.
 _BY_CONSTRAINT: dict[str, type[LedgerError]] = {
     "ledger_entry_balanced": UnbalancedEntryError,
@@ -141,6 +196,21 @@ _BY_CONSTRAINT: dict[str, type[LedgerError]] = {
     "settlement_isolation_level": UnsupportedIsolationLevelError,
     "settlement_batch_order": SettlementBatchOutOfOrderError,
     "uq_settlement_batch_account_id": SettlementBatchConflictError,
+    "fk_case_decision_case_id_review_case": CaseNotFoundError,
+    "case_outcome": OutcomeNotAllowedError,
+    "ck_case_decision_payment_named": OutcomeNotAllowedError,
+    "case_decided": CaseDecidedError,
+    "ix_case_decision_case_id": CaseDecidedError,
+    "ix_case_approval_case_id": CaseDecidedError,
+    "case_open_proposal": ProposalPendingError,
+    "case_approval_target": NotAProposalError,
+    "case_second_person": SecondPersonRequiredError,
+    "uq_case_approval_decision_id": ProposalAnsweredError,
+    # One key, two requests at once: the service then replays or reports the conflict.
+    "uq_case_decision_decided_by": IdempotencyConflictError,
+    "uq_case_approval_approved_by": IdempotencyConflictError,
+    "case_approval_effect": CaseEffectMismatchError,
+    "case_isolation_level": UnsupportedIsolationLevelError,
 }
 
 
