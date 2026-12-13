@@ -20,19 +20,21 @@ Risk flags ([ADR-0006](0006-advisory-risk.md)) and settlement exceptions ([ADR-0
 |---|---|---|
 | Risk flag | `FALSE_POSITIVE`, `CONFIRMED` | Labels the flag. Moves no money: a flag stays advice |
 | `LATE_SETTLEMENT` | `ACKNOWLEDGED` | Nothing more: the match already stands |
-| `AMOUNT_MISMATCH` | `MATCH_PAYMENT` | Settles the line's payment with a `MANUAL` match, and posts the difference |
+| `AMOUNT_MISMATCH` | `MATCH_PAYMENT`, naming the line's own payment | Settles the payment with a `MANUAL` match, and posts the difference |
 | `AMBIGUOUS_MATCH` | `MATCH_PAYMENT`, naming one of the listed candidates | The same |
-| `MISSING_INTERNALLY` | `MATCH_PAYMENT`, naming a waiting payment of the account in the line's direction | The same |
-| `MISSING_INTERNALLY`, `DUPLICATE_SETTLEMENT` | `WRITE_OFF` | Posts the line's whole amount between the bank account and the differences account, so the ledger follows the bank |
+| `MISSING_INTERNALLY` | `MATCH_PAYMENT`, naming a payment of the account in the line's direction | The same |
+| `AMBIGUOUS_MATCH`, `MISSING_INTERNALLY`, `DUPLICATE_SETTLEMENT` | `WRITE_OFF` | Posts the line's whole amount between the bank account and the differences account, so the ledger follows the bank |
 | `MISSING_IN_SETTLEMENT` | `REVERSE_PAYMENT` | Reverses the payment's entry; the payment becomes `RETURNED` |
 
-- **The difference** is what the bank moved minus what the payment moved, on the bank account. It is posted between the bank account and the account's differences account, named in its settlement terms (`difference_account_id`, an `EXPENSE` account). Fees stay in the fee account. A difference can be in our favour, so the differences account may go negative.
+A payment that a decision names must still be open: waiting for settlement (or `MISMATCHED`, for its own mismatch), and not reversed. All of an ambiguous line's candidates may have settled elsewhere by the time a person looks, so `WRITE_OFF` is allowed there too.
+
+- **The difference** is what the bank moved minus what the payment moved, on the bank account. It is posted between the bank account and the account's differences account, named in its settlement terms (`difference_account_id`, an internal `EXPENSE` account). Fees stay in the fee account. A difference can be in our favour, so the differences account must be allowed to go negative. Terms without one take no approval that would post a difference.
 - A money-moving outcome posts through `post_entry_in`, as client `system:cases`, with idempotency key `case:<case id>`, inside the approval's transaction.
 
 ### Two people for money
 - `case_decision` records the outcome, the payment it names (for `MATCH_PAYMENT`), a reason, the deciding client and an idempotency key. A label or `ACKNOWLEDGED` is final at once. A money-moving outcome is a proposal.
 - `case_approval` records `APPROVED` or `REJECTED`, a reason, the approving client and, when approved, the entry posted. The money moves only at an approval, by a client other than the proposer's. A rejected proposal leaves the case open for another.
-- An approval and a reconciliation run on the same bank account take the account's settlement lock (ADR-0008), so they take turns.
+- An approval and a reconciliation run on the same bank account take the account's settlement lock (ADR-0008), so they take turns. A file that settles a payment first makes a later approval naming it fail, and the case stays open.
 
 ### What the database guarantees
 - One case per flag and per exception.
@@ -71,7 +73,9 @@ Risk flags ([ADR-0006](0006-advisory-risk.md)) and settlement exceptions ([ADR-0
 
 ## Consequences
 - **A client id stands for a person.** Two keys of one client count as one person for the second-person rule. That suits synthetic data; real use would need an identity per person.
+- **The database checks names, not people.** It compares the client named on the proposal with the one named on the approval. That those names belong to the callers is the API's job: it takes them from the authenticated key, never from the request body.
 - **A decided case is final.** Correcting a wrong decision would mean reversing its entries and reopening the case, which M4 does not do.
 - **Nothing decides on the demo,** so its cases accumulate. The model alone flags about 1% of payouts by construction.
+- **Downgrading past M4 loses decisions,** and only with the `allow_data_loss` flag. Payments a person settled or returned go back to what the bank's file left them as, which M3's checks accept. The entries those approvals posted stay, as every posting does.
 - **A line naming a `RETURNED` payment** is treated as naming nothing usable, so it is matched by amount and date or raised as `MISSING_INTERNALLY`, and a person decides it.
 - **The labels are not used to tune anything.** The comparison of rules and the model uses the planted labels of a synthetic run, not decisions.
