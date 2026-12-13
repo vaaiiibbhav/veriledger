@@ -63,21 +63,24 @@ jobs:
           prod() { docker compose -f compose.prod.yaml "$@"; }
           prod up -d --build --wait
           prod run --rm --no-deps api python -m veriledger.demo accounts
-          prod run --rm --no-deps migrate python -m veriledger.ops set-settlement-terms --account DEMO-BANK --fee-account DEMO-BANK-FEES --fee-tolerance-minor 500 --settle-within-days 2
+          prod run --rm --no-deps migrate python -m veriledger.ops set-settlement-terms --account DEMO-BANK --fee-account DEMO-BANK-FEES --fee-tolerance-minor 500 --settle-within-days 2 --difference-account DEMO-BANK-DIFFERENCES
           key=$(prod run --rm --no-deps migrate python -m veriledger.ops create-key --client-id demo --scope transactions:write | tail -n 1)
           echo "::add-mask::$key"
           VERILEDGER_DEMO_API_KEY=$key prod --profile demo up -d --wait
           status() { curl -sk -o /dev/null -w '%{http_code}' "https://localhost$1"; }
           for path in /health /demo/ /demo/activity /docs /openapi.json; do test "$(status $path)" = 200; done
-          for path in /v1/accounts /v1/transactions /metrics /ready /anything; do test "$(status $path)" = 404; done
+          for path in /v1/accounts /v1/transactions /v1/cases /metrics /ready /anything; do test "$(status $path)" = 404; done
           test "$(status /)" = 302
           for service in api relay posting risk reconciliation demo-traffic; do test "$(prod exec -T $service id -u)" = 10001; done
           # The first round posts, then imports a bank file that the reconciliation worker settles.
           for attempt in $(seq 45); do
-            curl -sk https://localhost/demo/activity | grep -q '"reconciled":true' && exit 0
+            curl -sk https://localhost/demo/activity | grep -q '"reconciled":true' && break
+            test "$attempt" -lt 45 || { echo "the demo's first bank file was not reconciled within 90 seconds"; exit 1; }
             sleep 2
           done
-          echo "the demo's first bank file was not reconciled within 90 seconds"; exit 1
+          # Every flag and every exception has opened exactly one case (ADR-0009).
+          sql="SELECT (SELECT count(*) FROM review_case) = (SELECT count(*) FROM reconciliation_anomalies) + (SELECT count(*) FROM reconciliation_exception)"
+          test "$(prod exec -T postgres psql -U veriledger_admin -d veriledger -tAc "$sql")" = t
       - if: failure()
         run: |
           sudo ss -ltnup '( sport = :80 or sport = :443 )'

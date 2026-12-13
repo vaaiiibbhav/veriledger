@@ -33,7 +33,7 @@ def create_account(capsys: pytest.CaptureFixture[str], kind: str, *flags: str) -
     return UUID(capsys.readouterr().out.strip()), code
 
 
-def set_terms(account: str, fee_account: str, tolerance: int) -> int:
+def set_terms(account: str, fee_account: str, tolerance: int, *more: str) -> int:
     return ops.main(
         [
             "set-settlement-terms",
@@ -45,6 +45,7 @@ def set_terms(account: str, fee_account: str, tolerance: int) -> int:
             str(tolerance),
             "--settle-within-days",
             "2",
+            *more,
         ]
     )
 
@@ -77,6 +78,49 @@ def test_an_external_account_and_its_terms_are_set_up_from_the_cli(
         ).all()
     assert tuple(terms) == (fee_account, 400, 2)
     assert [tuple(row) for row in logged] == [("veriledger_admin", "ops-cli")]
+
+
+def test_terms_may_name_a_differences_account_and_a_change_can_drop_it(
+    cli: None, app_engine: Engine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    account, code = create_account(capsys, "ASSET", "--settles-externally", "--allow-negative")
+    _, fee_code = create_account(capsys, "EXPENSE", "--allow-negative")
+    differences, differences_code = create_account(capsys, "EXPENSE", "--allow-negative")
+
+    assert set_terms(code, fee_code, 300, "--difference-account", differences_code) == 0
+    assert json.loads(capsys.readouterr().out)["difference_account"] == differences_code
+    assert difference_account_of(app_engine, account) == differences
+    assert set_terms(code, fee_code, 300) == 0  # the terms are replaced as a whole
+    assert json.loads(capsys.readouterr().out)["difference_account"] is None
+    assert difference_account_of(app_engine, account) is None
+
+
+def difference_account_of(engine: Engine, account: UUID) -> UUID | None:
+    with engine.connect() as conn:
+        found: UUID | None = conn.execute(
+            text("SELECT difference_account_id FROM settlement_terms WHERE account_id = :id"),
+            {"id": account},
+        ).scalar_one()
+    return found
+
+
+def test_an_unknown_differences_account_is_refused(
+    cli: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, code = create_account(capsys, "ASSET", "--settles-externally")
+    _, fee_code = create_account(capsys, "EXPENSE")
+    assert set_terms(code, fee_code, 300, "--difference-account", f"NOPE-{uuid4()}") == 1
+    assert "ACCOUNT_NOT_FOUND" in capsys.readouterr().err
+
+
+def test_a_differences_account_that_may_not_go_negative_is_refused(
+    cli: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, code = create_account(capsys, "ASSET", "--settles-externally")
+    _, fee_code = create_account(capsys, "EXPENSE")
+    _, differences_code = create_account(capsys, "EXPENSE")
+    assert set_terms(code, fee_code, 300, "--difference-account", differences_code) == 1
+    assert "settlement_terms_accounts" in capsys.readouterr().err
 
 
 def test_terms_for_an_internal_account_are_refused(

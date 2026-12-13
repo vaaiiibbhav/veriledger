@@ -41,7 +41,7 @@ log = logging.getLogger("veriledger.demo")
 
 INTERVAL_SECONDS = 120
 POSTING_WAIT_SECONDS = 30  # how long to wait for this round's payments to post
-BANK, BANK_FEES = "DEMO-BANK", "DEMO-BANK-FEES"
+BANK, BANK_FEES, BANK_DIFFERENCES = "DEMO-BANK", "DEMO-BANK-FEES", "DEMO-BANK-DIFFERENCES"
 FEE_TOLERANCE_MINOR = 500  # what docs/operations.md sets as DEMO-BANK's terms
 WALLETS = ("DEMO-WALLET-A", "DEMO-WALLET-B", "DEMO-WALLET-C")
 VENDORS = ("vendor-books", "vendor-cloud", "vendor-coffee", "vendor-rent", "vendor-travel")
@@ -89,6 +89,7 @@ def open_accounts(engine: Engine) -> Accounts:
 
     bank = ensure(BANK, AccountType.ASSET, allow_negative=True, external=True)
     ensure(BANK_FEES, AccountType.EXPENSE, allow_negative=True)
+    ensure(BANK_DIFFERENCES, AccountType.EXPENSE, allow_negative=True)
     return Accounts(bank, {w: ensure(w, AccountType.LIABILITY, False) for w in WALLETS})
 
 

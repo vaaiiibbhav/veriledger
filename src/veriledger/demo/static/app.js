@@ -55,6 +55,7 @@ function outcome(p) {
   const posted = "Posted " + seconds.toFixed(1) + " s after it was accepted";
   if (p.state === "AWAITING_SETTLEMENT") return el("p", "outcome", posted + "; waiting for the bank's file");
   if (p.state === "MISMATCHED") return el("p", "outcome refused", posted + "; the bank's file has a different amount, held for review");
+  if (p.state === "RETURNED") return el("p", "outcome refused", posted + "; never settled, so a reviewer and an approver returned it");
   if (!p.settlement) return el("p", "outcome", posted);
   const fee = p.settlement.fee_minor ? ", less a bank fee of " + amount(p.settlement.fee_minor) + " posted to fees" : "";
   const how = p.settlement.method === "UNREFERENCED" ? " (matched by amount and date)" : "";
@@ -86,6 +87,10 @@ function entry(p, fresh) {
     note.append(el("strong", "", "Settlement exception"));
     for (const n of p.settlement_notes) note.append(el("span", "", NOTES[n] || n));
     item.append(note);
+  }
+  if (p.open_cases.length) {
+    const n = p.open_cases.length;
+    item.append(el("p", "outcome waiting", n + (n === 1 ? " case" : " cases") + " open, waiting for a person to decide"));
   }
   if (p.flags.length) {
     const note = el("aside", "note");

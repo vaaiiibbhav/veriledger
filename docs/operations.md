@@ -148,7 +148,7 @@ The demo traffic generator is in the `demo` profile, because it needs an API key
 
 ```
 prod run --rm --no-deps api python -m veriledger.demo accounts
-prod run --rm --no-deps migrate python -m veriledger.ops set-settlement-terms --account DEMO-BANK --fee-account DEMO-BANK-FEES --fee-tolerance-minor 500 --settle-within-days 2
+prod run --rm --no-deps migrate python -m veriledger.ops set-settlement-terms --account DEMO-BANK --fee-account DEMO-BANK-FEES --fee-tolerance-minor 500 --settle-within-days 2 --difference-account DEMO-BANK-DIFFERENCES
 prod run --rm --no-deps migrate python -m veriledger.ops create-key --client-id demo --scope transactions:write
 echo 'VERILEDGER_DEMO_API_KEY=<the token>' >> .env.prod
 prod --profile demo up -d --wait

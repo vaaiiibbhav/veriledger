@@ -1,5 +1,5 @@
 """A read-only page showing the demo client's latest payments as they post, with their
-ledger lines, risk flags and settlement, and the bank files for their accounts.
+ledger lines, risk flags, settlement and open cases, and the bank files for their accounts.
 
 The app mounts it only when VERILEDGER_DEMO_CLIENT_ID is set. It reads as the app role,
 shows only that client's payments, and the page inserts every value as text."""
@@ -45,6 +45,10 @@ PAYMENT_EXCEPTIONS = text(
     "SELECT payment_id, kind FROM reconciliation_exception "
     "WHERE payment_id = ANY(:ids) AND kind IN ('LATE_SETTLEMENT', 'MISSING_IN_SETTLEMENT') "
     "ORDER BY id"
+)
+OPEN_CASES = text(
+    "SELECT payment_id, kind FROM review_case_status "
+    "WHERE payment_id = ANY(:ids) AND status = 'OPEN' ORDER BY case_id"
 )
 # The latest files for the external accounts among those payments, with how each ended.
 FILES = text(
@@ -120,6 +124,9 @@ def activity(engine: Engine, client_id: str) -> dict[str, Any]:
         noted: dict[UUID, list[str]] = defaultdict(list)
         for row in conn.execute(PAYMENT_EXCEPTIONS, {"ids": ids}):
             noted[row.payment_id].append(row.kind)
+        open_cases: dict[UUID, list[str]] = defaultdict(list)
+        for row in conn.execute(OPEN_CASES, {"ids": ids}):
+            open_cases[row.payment_id].append(row.kind)
         files = [
             row._asdict() | {"value_date": row.value_date.isoformat()}
             for row in conn.execute(FILES, {"accounts": list(accounts), "limit": LATEST_FILES})
@@ -143,6 +150,7 @@ def activity(engine: Engine, client_id: str) -> dict[str, Any]:
             "flags": flags[entry.id] if entry else [],
             "settlement": settled.get(p.id),
             "settlement_notes": noted[p.id],
+            "open_cases": open_cases[p.id],
         }
 
     return {"payments": [shown(p) for p in payments], "files": files}
