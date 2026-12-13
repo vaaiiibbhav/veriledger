@@ -570,6 +570,9 @@ TRUNCATE_GUARDED = (
     "idempotency_key",
     "reconciliation_anomalies",
     "settlement_match",
+    "review_case",
+    "case_decision",
+    "case_approval",
 )
 
 

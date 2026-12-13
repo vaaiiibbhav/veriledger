@@ -395,7 +395,7 @@ WRITTEN_IN_THIS_TRANSACTION = text(
 
 
 @pytest.mark.parametrize("with_model", [False, True], ids=["rules", "rules and model"])
-def test_the_handler_writes_only_flags_and_their_audit_rows(
+def test_the_handler_writes_only_flags_their_cases_and_audit_rows(
     app_engine: Engine, app_test_url: URL, admin_engine: Engine, with_model: bool
 ) -> None:
     """The delivery columns are the consumer's own. This is a property of the code: the
@@ -421,5 +421,6 @@ def test_the_handler_writes_only_flags_and_their_audit_rows(
             )
     finally:
         fresh.dispose()
-    assert written == {"reconciliation_anomalies", "audit_log"}
+    # Each flag opens its case in the same transaction (ADR-0009).
+    assert written == {"reconciliation_anomalies", "review_case", "audit_log"}
     assert sources == ({"RULE", "MODEL"} if with_model else {"RULE"})

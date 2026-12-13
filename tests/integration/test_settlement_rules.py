@@ -131,8 +131,9 @@ def test_without_the_payment_trigger_a_bank_payment_settles_unmatched(
     [
         ("SETTLED", "AWAITING_SETTLEMENT"),
         ("SETTLED", "MISMATCHED"),
-        ("MISMATCHED", "SETTLED"),
+        ("SETTLED", "RETURNED"),
         ("MISMATCHED", "AWAITING_SETTLEMENT"),
+        ("MISMATCHED", "RETURNED"),
         ("AWAITING_SETTLEMENT", "ACCEPTED"),
         ("AWAITING_SETTLEMENT", "REJECTED"),
     ],
@@ -601,20 +602,27 @@ def test_without_its_trigger_a_settlement_record_can_be_deleted(
     one_of_everything(admin_conn, bank)
     run_checks_now(admin_conn)
     admin_conn.execute(text("SET CONSTRAINTS ALL DEFERRED"))
-    # A row its neighbours refer to goes after theirs, so all the guards go.
+    # A row its neighbours refer to goes after theirs, so all the guards go. Cases refer
+    # to exceptions (ADR-0009), so they go first.
     for each in APPEND_ONLY:
         admin_conn.execute(text(f"DROP TRIGGER {each}_immutable ON {each}"))
+    admin_conn.execute(text("DROP TRIGGER review_case_immutable ON review_case"))
+    admin_conn.execute(text("DELETE FROM review_case"))
     order = list(APPEND_ONLY)
     for each in order[: order.index(table) + 1]:
         # `each` is a literal from this file.
         admin_conn.execute(text(f"DELETE FROM {each}"))  # noqa: S608
 
 
+# Cases reference exceptions (ADR-0009), so CASCADE reaches them too.
+CASE_TABLES = ("review_case", "case_decision", "case_approval")
+
+
 def test_the_truncate_guard_on_batches_works_by_itself(admin_conn: Connection, bank: Bank) -> None:
     """CASCADE reaches every table below a batch; their guards go first."""
     one_of_everything(admin_conn, bank)
     run_checks_now(admin_conn)  # TRUNCATE refuses while checks are pending
-    for table in set(APPEND_ONLY) - {"settlement_batch"}:
+    for table in [*set(APPEND_ONLY) - {"settlement_batch"}, *CASE_TABLES]:
         admin_conn.execute(text(f"DROP TRIGGER {table}_no_truncate ON {table}"))
     truncate = text("TRUNCATE settlement_batch CASCADE")
     with refused("ledger_immutable"), admin_conn.begin_nested():

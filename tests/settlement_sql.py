@@ -18,10 +18,12 @@ VALUE_DATE = date(2026, 12, 10)
 
 @dataclass(frozen=True)
 class Bank:
-    """An external account with settlement terms, and its fee account."""
+    """An external account with settlement terms, its fee account, and its differences
+    account if it has one (ADR-0009)."""
 
     account: UUID
     fee_account: UUID
+    difference_account: UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -34,8 +36,11 @@ class Row:
     our_reference: str | None = None
 
 
-def open_bank(conn: Connection, *, tolerance: int = 500, window: int = 3) -> Bank:
-    """Needs the admin role: only it writes settlement terms."""
+def open_bank(
+    conn: Connection, *, tolerance: int = 500, window: int = 3, differences: bool = False
+) -> Bank:
+    """Needs the admin role: only it writes settlement terms. A differences account needs
+    revision 0013."""
     account = open_account(conn, account_type="ASSET", allow_negative=True, settles_externally=True)
     fee_account = open_account(conn, account_type="EXPENSE", allow_negative=True)
     conn.execute(
@@ -46,7 +51,17 @@ def open_bank(conn: Connection, *, tolerance: int = 500, window: int = 3) -> Ban
         ),
         {"account": account, "fee_account": fee_account, "tolerance": tolerance, "window": window},
     )
-    return Bank(account, fee_account)
+    if not differences:
+        return Bank(account, fee_account)
+    difference_account = open_account(conn, account_type="EXPENSE", allow_negative=True)
+    conn.execute(
+        text(
+            "UPDATE settlement_terms SET difference_account_id = :differences "
+            "WHERE account_id = :account"
+        ),
+        {"account": account, "differences": difference_account},
+    )
+    return Bank(account, fee_account, difference_account)
 
 
 def bank_payment(conn: Connection, bank: Bank, direction: str = "IN", amount: int = 100) -> Payment:
