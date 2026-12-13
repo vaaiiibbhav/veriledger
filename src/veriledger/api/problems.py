@@ -27,6 +27,16 @@ _STATUS_OF_RULE: dict[str, int] = {
     errors.DuplicateExternalRefError.code: 409,
     errors.AccountCurrencyMismatchError.code: 422,
     errors.AccountNotFoundError.code: 404,
+    errors.CaseNotFoundError.code: 404,
+    errors.DecisionNotFoundError.code: 404,
+    errors.OutcomeNotAllowedError.code: 422,
+    errors.NotAProposalError.code: 422,
+    errors.CaseDecidedError.code: 409,
+    errors.ProposalPendingError.code: 409,
+    errors.ProposalAnsweredError.code: 409,
+    errors.PaymentNotOpenError.code: 409,
+    errors.NoDifferenceAccountError.code: 409,
+    errors.SecondPersonRequiredError.code: 403,
 }
 
 

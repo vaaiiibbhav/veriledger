@@ -5,15 +5,14 @@ from datetime import date, timedelta
 from uuid import UUID, uuid4
 
 import pytest
+from case_helpers import case_of, settle
 from ledger_sql import Payment, balance, credit, debit, open_account, post
-from settlement_sql import Bank, Row, awaiting, india_today, open_bank, row_for, settlement_file
+from settlement_sql import Bank, Row, awaiting, india_today, open_bank, row_for
 from sqlalchemy import Engine, text
 
 from veriledger.cases import service
 from veriledger.cases.models import Outcome, Verdict
 from veriledger.ledger import errors
-from veriledger.ledger.service import domain_errors
-from veriledger.reconciliation.service import import_batch, reconcile
 
 MAKER, CHECKER = "ops:maker", "ops:checker"
 
@@ -33,32 +32,6 @@ def today(app_engine: Engine) -> date:
 def waiting(engine: Engine, bank: Bank, direction: str = "IN", amount: int = 10_000) -> Payment:
     with engine.begin() as conn:
         return awaiting(conn, bank, direction, amount)
-
-
-def settle(engine: Engine, bank: Bank, rows: list[Row], value_date: date) -> UUID:
-    batch_id = import_batch(
-        engine,
-        account_id=bank.account,
-        batch_ref=f"batch-{uuid4()}",
-        value_date=value_date,
-        data=settlement_file(rows),
-        actor="ops:tests",
-    ).batch_id
-    with domain_errors(), engine.begin() as conn:
-        reconcile(conn, batch_id)
-    return batch_id
-
-
-def case_of(engine: Engine, batch: UUID, kind: str) -> int:
-    with engine.connect() as conn:
-        case_id: int = conn.execute(
-            text(
-                "SELECT c.id FROM review_case c JOIN reconciliation_exception x "
-                "ON x.id = c.exception_id WHERE x.batch_id = :batch AND x.kind = :kind"
-            ),
-            {"batch": batch, "kind": kind},
-        ).scalar_one()
-    return case_id
 
 
 def status(engine: Engine, case_id: int) -> str:

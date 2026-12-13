@@ -3,17 +3,20 @@ unknown fields."""
 
 import logging
 from collections.abc import Callable
+from enum import StrEnum
 from typing import Annotated, Any, Self
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, select, text
 
 from veriledger.api.auth import Caller, authenticate
 from veriledger.api.problems import ProblemError
 from veriledger.audit import AuditLog
+from veriledger.cases import service as cases
+from veriledger.cases.models import MOVES_MONEY, CaseApproval, CaseDecision, Outcome, Verdict
 from veriledger.intake.models import PaymentKind, PaymentTransaction
 from veriledger.intake.service import PaymentRequest, submit_payment
 from veriledger.ledger import errors, service
@@ -51,6 +54,8 @@ def _require(scope: str) -> Callable[..., Caller]:
 
 Reader = Annotated[Caller, Depends(_require("read"))]
 Writer = Annotated[Caller, Depends(_require("transactions:write"))]
+CaseReader = Annotated[Caller, Depends(_require("cases:read"))]
+CaseWriter = Annotated[Caller, Depends(_require("cases:write"))]
 
 
 def _printable(value: str) -> str:
@@ -68,6 +73,12 @@ def _not_blank(value: str) -> str:
 
 Name = Annotated[
     str, Field(strict=True, max_length=255), AfterValidator(_printable), AfterValidator(_not_blank)
+]
+Reason = Annotated[
+    str,
+    Field(strict=True, max_length=cases.MAX_REASON),
+    AfterValidator(_printable),
+    AfterValidator(_not_blank),
 ]
 
 
@@ -277,4 +288,230 @@ def account_ledger(
             for row in page
         ],
         "next_after": page[-1].id if len(rows) > limit else None,
+    }
+
+
+# --- cases (ADR-0009) ------------------------------------------------------------------
+
+CASE_LIST = text(
+    "SELECT case_id, kind, status, payment_id, anomaly_id, exception_id, decision_id, "
+    "opened_at FROM review_case_status "
+    "WHERE case_id > :after AND (CAST(:status AS text) IS NULL OR status = :status) "
+    "AND (CAST(:kind AS text) IS NULL OR kind = :kind) "
+    "AND (CAST(:payment AS uuid) IS NULL OR payment_id = :payment) "
+    "ORDER BY case_id LIMIT :limit"
+)
+CASE_FLAG = text(
+    "SELECT f.source, f.rule_code, f.rule_version, f.anomaly_score, f.entry_id, "
+    "f.related_entry_id, f.evidence, f.detected_at FROM reconciliation_anomalies f "
+    "WHERE f.id = :id"
+)
+CASE_EXCEPTION = text(
+    "SELECT x.kind, x.batch_id, b.account_id, b.batch_ref, b.value_date, x.evidence, "
+    "x.raised_at, l.id AS line_id, l.bank_ref, l.our_reference, l.direction, "
+    "l.amount_minor, b.currency FROM reconciliation_exception x "
+    "JOIN settlement_batch b ON b.id = x.batch_id "
+    "LEFT JOIN settlement_line l ON l.id = x.settlement_line_id WHERE x.id = :id"
+)
+OTHER_CASES = text(
+    "SELECT case_id FROM review_case_status WHERE payment_id = :payment AND case_id <> :id "
+    "ORDER BY case_id"
+)
+
+
+class CaseStatus(StrEnum):
+    OPEN = "OPEN"
+    DECIDED = "DECIDED"
+    SETTLED = "SETTLED"  # a missing payment that a later file settled
+
+
+class CaseKind(StrEnum):
+    RISK_FLAG = "RISK_FLAG"
+    MISSING_INTERNALLY = "MISSING_INTERNALLY"
+    AMBIGUOUS_MATCH = "AMBIGUOUS_MATCH"
+    AMOUNT_MISMATCH = "AMOUNT_MISMATCH"
+    DUPLICATE_SETTLEMENT = "DUPLICATE_SETTLEMENT"
+    LATE_SETTLEMENT = "LATE_SETTLEMENT"
+    MISSING_IN_SETTLEMENT = "MISSING_IN_SETTLEMENT"
+
+
+@router.get("/cases")
+def list_cases(
+    _: CaseReader,
+    request: Request,
+    status: CaseStatus | None = None,
+    kind: CaseKind | None = None,
+    payment_id: UUID | None = None,
+    after: Annotated[int, Query(ge=0, le=_BIGINT_MAX)] = 0,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> dict[str, Any]:
+    """Cases in id order, a page at a time. Every risk flag and every reconciliation
+    exception has one. Ids are assigned when a case opens, not when it commits, so a
+    reader that follows the newest cases can miss one that committed late."""
+    engine: Engine = request.app.state.engine
+    params = {
+        "after": after,
+        "status": None if status is None else status.value,
+        "kind": None if kind is None else kind.value,
+        "payment": payment_id,
+        "limit": limit + 1,  # one extra row says whether another page exists
+    }
+    with engine.connect() as conn:
+        rows = conn.execute(CASE_LIST, params).all()
+    page = rows[:limit]
+    return {
+        "cases": [row._asdict() for row in page],
+        "next_after": page[-1].case_id if len(rows) > limit else None,
+    }
+
+
+@router.get("/cases/{case_id}")
+def case(
+    case_id: Annotated[int, Path(ge=1, le=_BIGINT_MAX)], _: CaseReader, request: Request
+) -> dict[str, Any]:
+    """A case with its subject's evidence, its decisions and their approvals, and the
+    other cases on the same payment."""
+    engine: Engine = request.app.state.engine
+    # One snapshot, so the status, the decisions and the subject agree with each other.
+    with engine.connect().execution_options(isolation_level="REPEATABLE READ") as conn:
+        found = conn.execute(
+            text("SELECT * FROM review_case_status WHERE case_id = :id"), {"id": case_id}
+        ).first()
+        if found is None:
+            raise errors.CaseNotFoundError
+        if found.anomaly_id is not None:
+            subject = conn.execute(CASE_FLAG, {"id": found.anomaly_id}).one()._asdict()
+        else:
+            subject = conn.execute(CASE_EXCEPTION, {"id": found.exception_id}).one()._asdict()
+        decisions = conn.execute(
+            select(
+                CaseDecision.id,
+                CaseDecision.outcome,
+                CaseDecision.payment_id,
+                CaseDecision.reason,
+                CaseDecision.decided_by,
+                CaseDecision.decided_at,
+                CaseApproval.id.label("approval_id"),
+                CaseApproval.verdict,
+                CaseApproval.reason.label("approval_reason"),
+                CaseApproval.approved_by,
+                CaseApproval.approved_at,
+                CaseApproval.entry_id,
+            )
+            .outerjoin(CaseApproval, CaseApproval.decision_id == CaseDecision.id)
+            .where(CaseDecision.case_id == case_id)
+            .order_by(CaseDecision.id)
+        ).all()
+        others = (
+            []
+            if found.payment_id is None
+            else list(
+                conn.execute(OTHER_CASES, {"payment": found.payment_id, "id": case_id}).scalars()
+            )
+        )
+    return found._asdict() | {
+        "subject": subject,
+        "decisions": [_decision(row) for row in decisions],
+        "other_cases": others,
+    }
+
+
+def _decision(row: Any) -> dict[str, Any]:
+    decision = {
+        "id": row.id,
+        "outcome": row.outcome,
+        "payment_id": row.payment_id,
+        "reason": row.reason,
+        "decided_by": row.decided_by,
+        "decided_at": row.decided_at,
+    }
+    approval = None
+    if row.approval_id is not None:
+        approval = {
+            "id": row.approval_id,
+            "verdict": row.verdict,
+            "reason": row.approval_reason,
+            "approved_by": row.approved_by,
+            "approved_at": row.approved_at,
+            "entry_id": row.entry_id,
+        }
+    return decision | {"approval": approval}
+
+
+class DecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    outcome: Outcome
+    payment_id: UUID | None = None  # the payment a MATCH_PAYMENT settles
+    reason: Reason
+
+
+class ApprovalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    verdict: Verdict
+    reason: Reason
+
+
+@router.post("/cases/{case_id}/decisions", status_code=201)
+def decide(
+    case_id: Annotated[int, Path(ge=1, le=_BIGINT_MAX)],
+    body: DecisionRequest,
+    idempotency_key: Annotated[Name, Header(alias="Idempotency-Key")],
+    caller: CaseWriter,
+    request: Request,
+    response: Response,
+) -> dict[str, Any]:
+    """Label a case, or propose what to do about its money. A proposal waits for a
+    client other than this one to approve it."""
+    decision = cases.decide(
+        request.app.state.engine,
+        case_id=case_id,
+        outcome=body.outcome,
+        payment_id=body.payment_id,
+        reason=body.reason,
+        client_id=caller.client_id,
+        idempotency_key=idempotency_key,
+        actor=f"api-key:{caller.key_id}",
+    )
+    if decision.replayed:
+        response.status_code = 200
+    response.headers["Location"] = f"/v1/cases/{case_id}"
+    log.info("case %s decided %s, replayed=%s", case_id, decision.outcome, decision.replayed)
+    return {
+        "id": decision.id,
+        "case_id": decision.case_id,
+        "outcome": decision.outcome,
+        "payment_id": decision.payment_id,
+        "needs_approval": decision.outcome in MOVES_MONEY,
+    }
+
+
+@router.post("/decisions/{decision_id}/approval", status_code=201)
+def answer(
+    decision_id: Annotated[int, Path(ge=1, le=_BIGINT_MAX)],
+    body: ApprovalRequest,
+    idempotency_key: Annotated[Name, Header(alias="Idempotency-Key")],
+    caller: CaseWriter,
+    request: Request,
+    response: Response,
+) -> dict[str, Any]:
+    """Approve or reject a proposal. An approval moves the money at once."""
+    approval = cases.answer(
+        request.app.state.engine,
+        decision_id=decision_id,
+        verdict=body.verdict,
+        reason=body.reason,
+        client_id=caller.client_id,
+        idempotency_key=idempotency_key,
+        actor=f"api-key:{caller.key_id}",
+    )
+    if approval.replayed:
+        response.status_code = 200
+    log.info("decision %s %s, replayed=%s", decision_id, approval.verdict, approval.replayed)
+    return {
+        "id": approval.id,
+        "decision_id": approval.decision_id,
+        "verdict": approval.verdict,
+        "entry_id": approval.entry_id,
     }

@@ -444,9 +444,23 @@ def a_differences_account(admin_engine: Engine, app_engine: Engine) -> None:
         open_bank(conn, differences=True)
 
 
+def a_key_with_a_case_scope(admin_engine: Engine, app_engine: Engine) -> None:
+    with admin_engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO api_key (id, client_id, secret_hash, scopes) VALUES "
+                "('0123456789abcdef', 'tests', repeat('a', 64), ARRAY['read', 'cases:read'])"
+            )
+        )
+
+
 @pytest.mark.parametrize(
     ("write", "table"),
-    [(a_case_decision, "case_decision"), (a_differences_account, "settlement_terms")],
+    [
+        (a_case_decision, "case_decision"),
+        (a_differences_account, "settlement_terms"),
+        (a_key_with_a_case_scope, "api_key"),
+    ],
 )
 def test_the_cases_downgrade_refuses_to_lose_rows_without_opting_in(
     alembic_config: Callable[..., Config],
@@ -548,3 +562,25 @@ def settled(engine: Engine, bank: Bank, rows: list[Row], value_date: date) -> UU
     with domain_errors(), engine.begin() as conn:
         reconcile(conn, batch_id)
     return batch_id
+
+
+def test_an_allowed_cases_downgrade_takes_the_case_scopes_off_keys(
+    alembic_config: Callable[..., Config], rebuild: Callable[..., None], admin_engine: Engine
+) -> None:
+    """A key keeps its other scopes; a key that had only case scopes goes."""
+    rebuild("0013")
+    with admin_engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO api_key (id, client_id, secret_hash, scopes) VALUES "
+                "('000000000000000a', 'both', repeat('a', 64), ARRAY['read', 'cases:write']), "
+                "('000000000000000b', 'cases', repeat('a', 64), ARRAY['cases:read'])"
+            )
+        )
+
+    command.downgrade(alembic_config("allow_data_loss=true"), "0012")
+
+    with admin_engine.connect() as conn:
+        keys = conn.execute(text("SELECT client_id, scopes FROM api_key ORDER BY id")).all()
+    assert [tuple(key) for key in keys] == [("both", ["read"])]
+    command.upgrade(alembic_config(), "head")

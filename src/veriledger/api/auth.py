@@ -11,7 +11,7 @@ from sqlalchemy import Engine, select
 
 from veriledger.api.models import ApiKey
 
-SCOPES = ("read", "transactions:write")
+SCOPES = ("read", "transactions:write", "cases:read", "cases:write")
 _TOKEN = re.compile(r"vl_([0-9a-f]{16})_([0-9a-f]{64})")
 _NO_SUCH_KEY = "0" * 64  # compared when the key id is unknown
 

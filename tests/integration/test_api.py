@@ -10,7 +10,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from api_helpers import bearer, payload
+from api_helpers import assert_problem, bearer, payload
 from delivery_helpers import work
 from fastapi.testclient import TestClient
 from httpx2 import Response
@@ -55,17 +55,6 @@ def submit(
 ) -> Response:
     headers = headers | {"Idempotency-Key": idempotency_key or str(uuid4())}
     return client.post("/v1/transactions", json=body, headers=headers)
-
-
-def assert_problem(response: Response, status: int, code: str) -> dict[str, Any]:
-    assert response.status_code == status, response.text
-    assert response.headers["content-type"] == "application/problem+json"
-    body: dict[str, Any] = response.json()
-    assert (body["status"], body["code"]) == (status, code)
-    assert body["trace_id"]
-    for leak in ("psycopg", "sqlalchemy", "Traceback", "SELECT ", "INSERT "):
-        assert leak not in response.text
-    return body
 
 
 def payments_with_ref(engine: Engine, external_ref: str) -> int:
@@ -234,6 +223,11 @@ ROUTES = [
     ("GET", f"/v1/transactions/{UUID(int=1)}"),
     ("GET", f"/v1/accounts/{UUID(int=1)}/balance"),
     ("GET", f"/v1/accounts/{UUID(int=1)}/ledger"),
+    ("GET", "/v1/risk/signals"),
+    ("GET", "/v1/cases"),
+    ("GET", "/v1/cases/1"),
+    ("POST", "/v1/cases/1/decisions"),
+    ("POST", "/v1/decisions/1/approval"),
 ]
 
 

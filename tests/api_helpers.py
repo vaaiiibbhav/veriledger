@@ -3,6 +3,7 @@
 from typing import Any
 from uuid import UUID, uuid4
 
+from httpx2 import Response
 from sqlalchemy import Engine
 
 from veriledger import ops
@@ -30,3 +31,14 @@ def payload(accounts: tuple[UUID, UUID], **changes: object) -> dict[str, Any]:
         "currency": "INR",
         "description": "order 12",
     } | changes
+
+
+def assert_problem(response: Response, status: int, code: str) -> dict[str, Any]:
+    assert response.status_code == status, response.text
+    assert response.headers["content-type"] == "application/problem+json"
+    body: dict[str, Any] = response.json()
+    assert (body["status"], body["code"]) == (status, code)
+    assert body["trace_id"]
+    for leak in ("psycopg", "sqlalchemy", "Traceback", "SELECT ", "INSERT "):
+        assert leak not in response.text
+    return body

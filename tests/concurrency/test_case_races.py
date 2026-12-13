@@ -8,11 +8,12 @@ without it" tests commit a weakened `case_lock` and restore it in `finally`.
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, timedelta
+from datetime import timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+from case_helpers import case_of, settle
 from ledger_sql import check_function_without, credit, debit, post, wait_for
 from settlement_sql import Bank, Row, awaiting, india_today, open_bank, row_for, settlement_file
 from sqlalchemy import Connection, Engine, text
@@ -20,7 +21,6 @@ from sqlalchemy import Connection, Engine, text
 from veriledger.cases import service
 from veriledger.cases.models import Outcome, Verdict
 from veriledger.ledger import errors
-from veriledger.ledger.service import domain_errors
 from veriledger.reconciliation.service import import_batch, reconcile
 
 CASE_LOCK = "case_lock(bigint)"
@@ -45,33 +45,11 @@ def someone_waits_for_a_lock(admin_engine: Engine) -> bool:
     return wait_for(waiting)
 
 
-def settle(engine: Engine, bank: Bank, rows: list[Row], value_date: date) -> UUID:
-    batch_id = import_batch(
-        engine,
-        account_id=bank.account,
-        batch_ref=f"batch-{uuid4()}",
-        value_date=value_date,
-        data=settlement_file(rows),
-        actor="ops:tests",
-    ).batch_id
-    with domain_errors(), engine.begin() as conn:
-        reconcile(conn, batch_id)
-    return batch_id
-
-
 def missing_line_case(engine: Engine, bank: Bank, amount: int = 55) -> int:
     with engine.connect() as conn:
         today = india_today(conn)
     batch = settle(engine, bank, [Row("b-1", "IN", amount)], today)
-    with engine.connect() as conn:
-        case_id: int = conn.execute(
-            text(
-                "SELECT c.id FROM review_case c JOIN reconciliation_exception x "
-                "ON x.id = c.exception_id WHERE x.batch_id = :b"
-            ),
-            {"b": batch},
-        ).scalar_one()
-    return case_id
+    return case_of(engine, batch, "MISSING_INTERNALLY")
 
 
 def decide(engine: Engine, case_id: int, by: str, **kwargs: Any) -> service.Decision:

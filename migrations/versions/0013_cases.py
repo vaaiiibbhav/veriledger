@@ -15,7 +15,8 @@ Invariants added, all checked by the database for every writer (ADR-0009):
 - ADR-0008's rules widen only for an approved decision: a line with an exception that
   ends it may also have its MANUAL match; MISMATCHED -> SETTLED and AWAITING_SETTLEMENT
   -> RETURNED; a MANUAL match need not agree on amount;
-- cases, decisions and approvals are append-only and audited.
+- cases, decisions and approvals are append-only and audited;
+- API keys may also hold the scopes cases:read and cases:write.
 
 Revision ID: 0013
 Revises: 0012
@@ -42,6 +43,12 @@ OLD_METHODS = "'EXACT', 'FEE', 'UNREFERENCED'"
 NEW_METHODS = "'EXACT', 'FEE', 'UNREFERENCED', 'MANUAL'"
 FEE_METHOD = "(method = 'FEE') = (fee_minor > 0)"
 LABELS = "outcome IN ('FALSE_POSITIVE', 'CONFIRMED', 'ACKNOWLEDGED')"
+OLD_SCOPES = "cardinality(scopes) > 0 AND scopes <@ ARRAY['read', 'transactions:write']::text[]"
+NEW_SCOPES = (
+    "cardinality(scopes) > 0 AND scopes <@ "
+    "ARRAY['read', 'transactions:write', 'cases:read', 'cases:write']::text[]"
+)
+CASE_SCOPES = "ARRAY['cases:read', 'cases:write']::text[]"
 
 # --- payments ------------------------------------------------------------------------
 
@@ -883,7 +890,9 @@ def _replace_method_type(methods: str) -> None:
 
 
 def upgrade() -> None:
-    op.execute("SET LOCAL lock_timeout = '5s'")  # alters payments, matches and terms
+    op.execute("SET LOCAL lock_timeout = '5s'")  # alters payments, matches, terms and keys
+    op.drop_constraint("ck_api_key_scopes_valid", "api_key")
+    op.create_check_constraint(op.f("ck_api_key_scopes_valid"), "api_key", NEW_SCOPES)
     _replace_state_type(NEW_STATES, "state::text::payment_state")
     _replace_method_type(NEW_METHODS)
 
@@ -1102,6 +1111,15 @@ def downgrade() -> None:
     # payment waiting again, and the line left with its exception alone.
     _refuse_data_loss("case_decision")
     _refuse_data_loss("settlement_terms", "difference_account_id IS NOT NULL")
+    _refuse_data_loss("api_key", f"scopes && {CASE_SCOPES}")
+    # With the flag, keys lose the case scopes, and a key that had nothing else goes.
+    op.execute(f"DELETE FROM api_key WHERE scopes <@ {CASE_SCOPES}")  # noqa: S608 literal
+    op.execute(
+        "UPDATE api_key SET scopes = array_remove(array_remove(scopes, 'cases:read'), "
+        "'cases:write')"
+    )
+    op.drop_constraint("ck_api_key_scopes_valid", "api_key")
+    op.create_check_constraint(op.f("ck_api_key_scopes_valid"), "api_key", OLD_SCOPES)
 
     op.execute("DROP TRIGGER journal_line_case_effect ON journal_line")
     for table in ("reconciliation_anomalies", "reconciliation_exception"):
