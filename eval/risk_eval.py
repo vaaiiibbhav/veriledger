@@ -1,5 +1,5 @@
-"""Measures the two rules against payouts that a seeded generator plants in the test
-database.
+"""Measures the two rules and the model against payouts that a seeded generator plants
+in the test database.
 
     uv run --env-file .env python eval/risk_eval.py --seed 2026
 
@@ -7,6 +7,12 @@ Labels say what the generator meant to plant. They never come from what a rule a
 The mix includes cases the rules are expected to get wrong, so the ratios follow from
 the mix: they show which planted patterns each rule catches and misses. They say
 nothing about real fraud.
+
+The model is fitted on every planted payout, the planted patterns included, as the risk
+worker fits it on unlabelled payouts, and it flags a payout whose score is above the
+99th percentile of those it was fitted on. So it flags about 1 in 100 payouts whatever
+was planted. The patterns were built for the rules, so this compares the model with
+them on their own ground.
 
 It needs `veriledger_test` at the newest revision, which running the test suite leaves
 behind. It writes to eval/runs/ only from a clean working tree, so that a run names
@@ -36,7 +42,7 @@ from veriledger.config import require_database_url
 from veriledger.db import make_engine
 from veriledger.ledger import service
 from veriledger.ledger.models import AccountType
-from veriledger.risk import engine
+from veriledger.risk import engine, model
 from veriledger.risk.models import RuleCode
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,10 +51,14 @@ RUNS = ROOT / "eval" / "runs"
 ANCHOR = datetime(2026, 1, 20, 12, tzinfo=UTC)
 MINUTE, HOUR, DAY = 60, 3600, 86_400
 MEANING = (
-    "Whether the rules find the patterns this generator planted among its own traffic, "
-    "including patterns they are expected to miss or to flag wrongly. The ratios follow "
-    "from that mix. This is not a measure of how the rules would do on real payments."
+    "Whether the rules and the model find the patterns this generator planted among its "
+    "own traffic, including patterns the rules are expected to miss or to flag wrongly. "
+    "The ratios follow from that mix. The patterns were built for the rules, and the "
+    "model flags about 1 in 100 payouts by design. This is not a measure of how either "
+    "would do on real payments."
 )
+# Wide enough for every planted payout, and the lookback before the earliest.
+PLANTED_FROM, PLANTED_TO = ANCHOR - timedelta(days=30), ANCHOR + timedelta(days=30)
 
 
 @dataclass(frozen=True)
@@ -311,10 +321,13 @@ def run_cases(admin_engine: Engine, app_engine: Engine, cases: Sequence[Case]) -
                 for match in engine.matches(conn, code, params[code], entry):
                     flagged[code].add(match.entry_id)
 
+    by_model = _model_flags(app_engine, set(account_of))
+    model_flagged = by_model or set()
     repeats = {planted[n][i] for n, case in enumerate(cases) for i in case.repeats}
     spikes = {n for n, case in enumerate(cases) if case.spike}
     spiking = {account_of[entry] for entry in flagged[RuleCode.VELOCITY_SPIKE]}
     duplicates = flagged[RuleCode.DUPLICATE_PAYOUT]
+    by_rules = duplicates | flagged[RuleCode.VELOCITY_SPIKE]
     by_kind = []
     for kind in dict.fromkeys(case.kind for case in cases):
         numbers = [n for n, case in enumerate(cases) if case.kind == kind]
@@ -328,6 +341,7 @@ def run_cases(admin_engine: Engine, app_engine: Engine, cases: Sequence[Case]) -
                 "payouts_flagged_as_repeats": len(duplicates & entries),
                 "planted_spikes": len(spikes & set(numbers)),
                 "accounts_flagged_for_velocity": len(spiking & set(numbers)),
+                "payouts_flagged_by_model": len(model_flagged & entries),
             }
         )
     # rule -> what is counted, what was planted and what was flagged
@@ -345,9 +359,45 @@ def run_cases(admin_engine: Engine, app_engine: Engine, cases: Sequence[Case]) -
             }
             for code, (unit, positives, found) in units.items()
         },
+        "model": None
+        if by_model is None
+        else {
+            "threshold_percentile": model.THRESHOLD_PERCENTILE,
+            "training_rows": len(account_of),
+            "flagged_payouts": len(model_flagged),
+            "against_planted_repeats": {"counted_per": "payout", **score(repeats, model_flagged)},
+            "against_planted_spikes": {
+                "counted_per": "account",
+                **score(spikes, {account_of[entry] for entry in model_flagged}),
+            },
+            "overlap": {
+                "model_and_a_rule": len(model_flagged & by_rules),
+                "model_only": len(model_flagged - by_rules),
+                "rules_only": len(by_rules - model_flagged),
+            },
+        },
         "dataset": {"accounts": len(cases), "payouts": len(account_of)},
         "cases": by_kind,
     }
+
+
+def _model_flags(app_engine: Engine, entries: AbstractSet[UUID]) -> set[UUID] | None:
+    """The payouts the model flags, fitted and scored on these, with the risk worker's own
+    features and fit. None, as in the worker, when there are too few to learn from."""
+    with app_engine.connect() as conn:
+        rows = conn.execute(
+            model.ALL_PAYOUTS,
+            {"read_from": PLANTED_FROM - model.FEATURE_LOOKBACK, "until": PLANTED_TO},
+        )
+        # Every case has accounts of its own, so this keeps whole accounts.
+        payouts = [model.Payout(*row) for row in rows if row.entry_id in entries]
+    features = model.compute_features(payouts, since=PLANTED_FROM)
+    if len(features) < model.MIN_TRAINING_ROWS:
+        return None
+    matrix = [row.features for row in features]
+    forest, threshold = model.fit(matrix)
+    scores = model.scores_of(forest, matrix)
+    return {row.entry_id for row, found in zip(features, scores, strict=True) if found > threshold}
 
 
 def _git(*args: str) -> str:
@@ -361,7 +411,9 @@ def _git(*args: str) -> str:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Measure the risk rules on planted payouts.")
+    parser = argparse.ArgumentParser(
+        description="Measure the risk rules and the model on planted payouts."
+    )
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--dry-run", action="store_true", help="print the report, write no file")
     args = parser.parse_args(argv)
@@ -406,7 +458,7 @@ def _evaluate(admin_engine: Engine, app_engine: Engine, seed: int, *, write: boo
     sys.stdout.write(written)
     if write:
         RUNS.mkdir(exist_ok=True)
-        path = RUNS / f"risk-rules-seed{seed}-{commit[:7]}.json"
+        path = RUNS / f"risk-seed{seed}-{commit[:7]}.json"
         with path.open("x", encoding="utf-8", newline="\n") as file:  # never overwrite
             file.write(written)
         sys.stderr.write(f"wrote {path.as_posix()}\n")
