@@ -198,6 +198,7 @@ _BY_CONSTRAINT: dict[str, type[LedgerError]] = {
     "uq_settlement_batch_account_id": SettlementBatchConflictError,
     "fk_case_decision_case_id_review_case": CaseNotFoundError,
     "case_outcome": OutcomeNotAllowedError,
+    "ck_case_decision_payment_named": OutcomeNotAllowedError,
     "case_decided": CaseDecidedError,
     "ix_case_decision_case_id": CaseDecidedError,
     "ix_case_approval_case_id": CaseDecidedError,
@@ -205,6 +206,9 @@ _BY_CONSTRAINT: dict[str, type[LedgerError]] = {
     "case_approval_target": NotAProposalError,
     "case_second_person": SecondPersonRequiredError,
     "uq_case_approval_decision_id": ProposalAnsweredError,
+    # One key, two requests at once: the service then replays or reports the conflict.
+    "uq_case_decision_decided_by": IdempotencyConflictError,
+    "uq_case_approval_approved_by": IdempotencyConflictError,
     "case_approval_effect": CaseEffectMismatchError,
     "case_isolation_level": UnsupportedIsolationLevelError,
 }

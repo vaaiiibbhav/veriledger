@@ -163,6 +163,13 @@ def test_an_outcome_the_case_does_not_allow_is_422(
     assert_problem(propose(client, maker, missing, body), 422, "OUTCOME_NOT_ALLOWED")
 
 
+def test_an_outcome_that_names_a_payment_it_does_not_take_is_422(
+    client: TestClient, maker: dict[str, str], missing: int
+) -> None:
+    body = {"outcome": "WRITE_OFF", "payment_id": str(uuid4()), "reason": "no payment"}
+    assert_problem(propose(client, maker, missing, body), 422, "OUTCOME_NOT_ALLOWED")
+
+
 def test_a_label_takes_no_approval_over_http(
     client: TestClient,
     app_engine: Engine,

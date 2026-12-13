@@ -263,3 +263,70 @@ def service_balance(engine: Engine, account: UUID | None) -> int:
             {"a": account},
         ).scalar_one()
     return value
+
+
+def test_one_key_sent_at_once_for_two_cases_is_a_conflict_not_a_crash(
+    app_engine: Engine, admin_engine: Engine, bank: Bank
+) -> None:
+    """Both requests pass the look for a stored decision; the second then waits on the
+    key's unique index, and must come out as the key's conflict."""
+    first_case, second_case = (
+        missing_line_case(app_engine, bank),
+        missing_line_case(app_engine, bank),
+    )
+
+    def hold(conn: Connection) -> None:
+        conn.execute(
+            text(
+                "INSERT INTO case_decision (case_id, outcome, reason, decided_by, "
+                "idempotency_key, fingerprint) VALUES (:case, 'WRITE_OFF', 'checked', "
+                "'ops-a', 'same-key', repeat('a', 64))"
+            ),
+            {"case": first_case},
+        )
+
+    def then() -> object:
+        return service.decide(
+            app_engine,
+            case_id=second_case,
+            outcome=Outcome.WRITE_OFF,
+            payment_id=None,
+            reason="checked",
+            client_id="ops-a",
+            idempotency_key="same-key",
+            actor="ops-a",
+        )
+
+    with pytest.raises(errors.IdempotencyConflictError):
+        while_held(app_engine, admin_engine, hold, then)
+
+
+def test_one_key_sent_at_once_for_two_approvals_is_a_conflict_not_a_crash(
+    app_engine: Engine, admin_engine: Engine, bank: Bank
+) -> None:
+    first = decide(app_engine, missing_line_case(app_engine, bank), "ops-a").id
+    second = decide(app_engine, missing_line_case(app_engine, bank), "ops-a").id
+
+    def hold(conn: Connection) -> None:
+        conn.execute(
+            text(
+                "INSERT INTO case_approval (decision_id, case_id, verdict, reason, "
+                "approved_by, idempotency_key, fingerprint) SELECT id, case_id, 'REJECTED', "
+                "'no', 'ops-b', 'same-key', repeat('a', 64) FROM case_decision WHERE id = :d"
+            ),
+            {"d": first},
+        )
+
+    def then() -> object:
+        return service.answer(
+            app_engine,
+            decision_id=second,
+            verdict=Verdict.REJECTED,
+            reason="no",
+            client_id="ops-b",
+            idempotency_key="same-key",
+            actor="ops-b",
+        )
+
+    with pytest.raises(errors.IdempotencyConflictError):
+        while_held(app_engine, admin_engine, hold, then)
